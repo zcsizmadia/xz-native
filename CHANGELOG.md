@@ -27,8 +27,10 @@ Stability section. Before 1.0, a minor version could change the API.
 ### Changed
 - The x86 BCJ filter is about 20% faster (it checks five bytes per step
   when looking for E8/E9, as liblzma 5.8.5 does).
-
-### Changed
+- Encoding at presets 4-9 (binary tree match finders) prefetches the hash
+  buckets four positions ahead, including the 3-byte one, as liblzma 5.8.5
+  does: up to ~40% faster on poorly compressible data at -9, ~1% on text.
+  BT3 now prefetches too. Output is unchanged (#205).
 - CLI on Linux: the physical RAM, and with it the default memory budget of
   the threads (a quarter of it), is capped at the cgroup v2 `memory.max`
   of the process's control group and its parents, as in xz 5.8.5, so the

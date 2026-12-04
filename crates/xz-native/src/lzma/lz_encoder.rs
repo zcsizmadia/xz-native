@@ -20,6 +20,17 @@ const HASH_2_SIZE: u32 = 1 << 10;
 const HASH_3_SIZE: u32 = 1 << 16;
 const HASH_2_MASK: u32 = HASH_2_SIZE - 1;
 const HASH_3_MASK: u32 = HASH_3_SIZE - 1;
+/// Hash bucket prefetching (tukaani-project/xz#247): how many positions
+/// ahead, and whether the 4-byte match finders also prefetch the 3-byte
+/// bucket. liblzma 5.8.5 uses 4 and yes for every match finder. The binary
+/// trees do the same (random data at -9 encodes ~35% faster than with the
+/// next position only; offsets 3-8 measured alike). The hash chains keep
+/// the next position: 4 and yes gained nothing at -0/-1 and cost binary -1
+/// a few percent (EPYC 7543, 2026-12-04).
+const HC_PF_OFF: usize = 1;
+const HC_PF_HASH3: bool = false;
+const BT_PF_OFF: usize = 4;
+const BT_PF_HASH3: bool = true;
 const FIX_3_HASH_SIZE: usize = HASH_2_SIZE as usize;
 const FIX_4_HASH_SIZE: usize = (HASH_2_SIZE + HASH_3_SIZE) as usize;
 
@@ -510,14 +521,22 @@ impl Mf {
         )
     }
 
-    /// Prefetches the 4-byte hash bucket of the byte after `cur`, the first
-    /// load of the next search (tukaani-project/xz#247). The bytes after
-    /// the input are the window's slack, so the hash can be garbage there.
+    /// Prefetches the 4-byte hash bucket (and with `HASH3` the 3-byte one)
+    /// of the byte `OFF` positions after `cur`, the first loads of a later
+    /// search (tukaani-project/xz#247). The bytes after the input are the
+    /// window's slack, so the hash can be garbage there.
     #[inline(always)]
-    fn prefetch_next_hash4(&self, cur: usize) {
+    fn prefetch_next_hash4<const OFF: usize, const HASH3: bool>(&self, cur: usize) {
         #[cfg(all(target_arch = "x86_64", not(feature = "portable")))]
-        if let Some(b) = self.buf.get(cur + 1..cur + 5) {
+        if let Some(b) = self.buf.get(cur + OFF..cur + OFF + 4) {
             let t3 = hash_byte(b[0]) ^ b[1] as u32 ^ ((b[2] as u32) << 8);
+            if HASH3 {
+                prefetch(
+                    self.hash
+                        .as_ptr()
+                        .wrapping_add(FIX_3_HASH_SIZE + (t3 & HASH_3_MASK) as usize),
+                );
+            }
             let hv = (t3 ^ (hash_byte(b[3]) << 5)) & self.hash_mask;
             prefetch(
                 self.hash
@@ -532,9 +551,9 @@ impl Mf {
     /// [`prefetch_next_hash4`](Self::prefetch_next_hash4) for 3-byte
     /// hashing.
     #[inline(always)]
-    fn prefetch_next_hash3(&self, cur: usize) {
+    fn prefetch_next_hash3<const OFF: usize>(&self, cur: usize) {
         #[cfg(all(target_arch = "x86_64", not(feature = "portable")))]
-        if let Some(b) = self.buf.get(cur + 1..cur + 4) {
+        if let Some(b) = self.buf.get(cur + OFF..cur + OFF + 3) {
             let hv = (hash_byte(b[0]) ^ b[1] as u32 ^ ((b[2] as u32) << 8)) & self.hash_mask;
             prefetch(
                 self.hash
@@ -747,7 +766,7 @@ impl Mf {
         let cur = self.read_pos as usize;
         let pos = self.pos();
         let (h2, hv) = self.hash3(cur);
-        self.prefetch_next_hash3(cur);
+        self.prefetch_next_hash3::<HC_PF_OFF>(cur);
         let delta2 = pos.wrapping_sub(self.hash[h2]);
         let cur_match = self.hash[hv];
         self.hash[h2] = pos;
@@ -781,7 +800,7 @@ impl Mf {
             let cur = self.read_pos as usize;
             let pos = self.pos();
             let (h2, hv) = self.hash3(cur);
-            self.prefetch_next_hash3(cur);
+            self.prefetch_next_hash3::<HC_PF_OFF>(cur);
             let cur_match = self.hash[hv];
             self.hash[h2] = pos;
             self.hash[hv] = pos;
@@ -797,7 +816,7 @@ impl Mf {
         let cur = self.read_pos as usize;
         let pos = self.pos();
         let (h2, h3, hv) = self.hash4(cur);
-        self.prefetch_next_hash4(cur);
+        self.prefetch_next_hash4::<HC_PF_OFF, HC_PF_HASH3>(cur);
         let mut delta2 = pos.wrapping_sub(self.hash[h2]);
         let delta3 = pos.wrapping_sub(self.hash[h3]);
         let cur_match = self.hash[hv];
@@ -849,7 +868,7 @@ impl Mf {
             let cur = self.read_pos as usize;
             let pos = self.pos();
             let (h2, h3, hv) = self.hash4(cur);
-            self.prefetch_next_hash4(cur);
+            self.prefetch_next_hash4::<HC_PF_OFF, HC_PF_HASH3>(cur);
             let cur_match = self.hash[hv];
             self.hash[h2] = pos;
             self.hash[h3] = pos;
@@ -899,6 +918,7 @@ impl Mf {
         let cur_match = self.hash[hv];
         self.hash[h2] = pos;
         self.hash[hv] = pos;
+        self.prefetch_next_hash3::<BT_PF_OFF>(cur);
         let mut len_best = 2;
         let mut count = 0;
         if delta2 < self.cyclic_size && self.buf[cur - delta2 as usize] == self.buf[cur] {
@@ -930,6 +950,7 @@ impl Mf {
             let cur_match = self.hash[hv];
             self.hash[h2] = pos;
             self.hash[hv] = pos;
+            self.prefetch_next_hash3::<BT_PF_OFF>(cur);
             self.bt_skip_func(len_limit, pos, cur, cur_match);
             self.move_pos();
         }
@@ -942,7 +963,7 @@ impl Mf {
         let cur = self.read_pos as usize;
         let pos = self.pos();
         let (h2, h3, hv) = self.hash4(cur);
-        self.prefetch_next_hash4(cur);
+        self.prefetch_next_hash4::<BT_PF_OFF, BT_PF_HASH3>(cur);
         let mut delta2 = pos.wrapping_sub(self.hash[h2]);
         let delta3 = pos.wrapping_sub(self.hash[h3]);
         let cur_match = self.hash[hv];
@@ -993,7 +1014,7 @@ impl Mf {
             let cur = self.read_pos as usize;
             let pos = self.pos();
             let (h2, h3, hv) = self.hash4(cur);
-            self.prefetch_next_hash4(cur);
+            self.prefetch_next_hash4::<BT_PF_OFF, BT_PF_HASH3>(cur);
             let cur_match = self.hash[hv];
             self.hash[h2] = pos;
             self.hash[h3] = pos;
