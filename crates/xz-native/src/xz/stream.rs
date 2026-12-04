@@ -72,9 +72,12 @@ pub struct DecoderOptions {
     /// threads, it is ignored.
     pub fail_fast: bool,
     /// Threads for decoding multi-Block .xz data (the one-shot functions,
-    /// [`XzDecoder`], [`crate::AutoDecoder`] and the .xz and auto readers;
-    /// not `XzSeekableReader`), default 1; 0 = one per CPU. Blocks are
-    /// decoded in parallel; the
+    /// [`XzDecoder`], [`crate::AutoDecoder`], the .xz and auto readers, and
+    /// read-ahead in [`crate::XzSeekableReader`]), default 1; 0 = one per
+    /// CPU. Blocks are decoded in parallel: by the streaming decoders when
+    /// their Block Headers store their sizes (as `xz -T` writes them), by
+    /// the one-shot functions and `XzSeekableReader` in any case (they find
+    /// the Blocks through the Index). The
     /// output and the error are those of single-threaded decoding, except
     /// with [`fail_fast`](Self::fail_fast) (less output before the error)
     /// and that a [`Error::Truncated`] from [`XzDecoder::decode`] is final.

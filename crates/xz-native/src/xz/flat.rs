@@ -21,7 +21,7 @@ use alloc::vec::Vec;
 const STEP: usize = 256 << 10;
 /// Largest plausible LZMA compression ratio, to bound up-front allocation
 /// on claimed (not yet verified) sizes.
-const MAX_RATIO: usize = 8192;
+pub(crate) const MAX_RATIO: usize = 8192;
 
 fn take<'a>(input: &'a [u8], pos: &mut usize, n: usize) -> Result<&'a [u8]> {
     let s = input

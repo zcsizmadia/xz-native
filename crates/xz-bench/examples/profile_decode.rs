@@ -1,15 +1,19 @@
 //! Decodes one benchmark dataset in a loop, for `perf record` and A/B runs.
 //!
-//! Usage: profile_decode <text|binary|random> <preset> <iterations> [native|reader|reader-buf|liblzma|liblzma-bufread] [threads]
+//! Usage: profile_decode <text|binary|random> <preset> <iterations> [native|reader|reader-buf|seekable|liblzma|liblzma-bufread] [threads]
 //!
-//! `native` is one-shot decoding, `reader` is `XzReader` and `liblzma` is
+//! `native` is one-shot decoding, `reader` is `XzReader`, `seekable` is
+//! `XzSeekableReader` read to the end, and `liblzma` is
 //! the C library (its multithreaded decoder with `threads`). `reader-buf`
 //! and `liblzma-bufread` swap the input buffering: `XzReader` behind an
 //! 8 KiB `BufReader`, liblzma reading the slice directly. With `threads`
 //! given, the input is a multi-Block file (1 MiB Blocks, the dataset
 //! repeated 8 times: 64 MiB, 32 MiB for random) and the decoder uses that
 //! many threads (0 = one per CPU). `XZ_PROBE_BLOCK_MIB` changes the Block
-//! size; 0 makes the whole input a single Block. `XZ_PROBE_DUMP=file` writes the compressed input and exits;
+//! size; 0 makes the whole input a single Block. `XZ_PROBE_UNSIZED=1` writes
+//! the Blocks without sizes in their headers, as single-threaded
+//! `xz --block-size` does (compressed by xz-native, one thread).
+//! `XZ_PROBE_DUMP=file` writes the compressed input and exits;
 //! `XZ_PROBE_LOAD=file` decodes that file instead (no compression first).
 
 use std::io::Read;
@@ -34,21 +38,30 @@ fn main() {
     } else if threads.is_some() {
         data = data.repeat(8);
         let block_mib: u64 = std::env::var("XZ_PROBE_BLOCK_MIB").map_or(1, |s| s.parse().unwrap());
-        let enc = liblzma::stream::MtStreamBuilder::new()
-            .threads(4)
-            // CRC64 like `xz`; the builder defaults to no check.
-            .check(liblzma::stream::Check::Crc64)
-            .block_size(if block_mib == 0 {
-                1 << 30
-            } else {
-                block_mib << 20
-            })
-            .preset(preset)
-            .encoder()
-            .unwrap();
-        liblzma::read::XzEncoder::new_stream(&data[..], enc)
-            .read_to_end(&mut packed)
-            .unwrap();
+        let block_size = if block_mib == 0 {
+            1 << 30
+        } else {
+            block_mib << 20
+        };
+        if std::env::var_os("XZ_PROBE_UNSIZED").is_some() {
+            // CRC64 by default, like `xz`.
+            let opts = xz_native::EncoderOptions::preset(preset)
+                .unwrap()
+                .block_size(block_size);
+            packed = xz_native::compress_with_options(&data, &opts).unwrap();
+        } else {
+            let enc = liblzma::stream::MtStreamBuilder::new()
+                .threads(4)
+                // CRC64 like `xz`; the builder defaults to no check.
+                .check(liblzma::stream::Check::Crc64)
+                .block_size(block_size)
+                .preset(preset)
+                .encoder()
+                .unwrap();
+            liblzma::read::XzEncoder::new_stream(&data[..], enc)
+                .read_to_end(&mut packed)
+                .unwrap();
+        }
     } else {
         liblzma::read::XzEncoder::new(&data[..], preset)
             .read_to_end(&mut packed)
@@ -100,6 +113,13 @@ fn main() {
                 let opts = xz_native::DecoderOptions::default().threads(threads as usize);
                 let input = std::io::BufReader::with_capacity(8192, &packed[..]);
                 xz_native::XzReader::with_options(input, opts)
+                    .read_to_end(&mut out)
+                    .unwrap();
+            }
+            "seekable" => {
+                let opts = xz_native::DecoderOptions::default().threads(threads as usize);
+                xz_native::XzSeekableReader::with_options(std::io::Cursor::new(&packed[..]), opts)
+                    .unwrap()
                     .read_to_end(&mut out)
                     .unwrap();
             }

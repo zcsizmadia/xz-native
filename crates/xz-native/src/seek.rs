@@ -9,12 +9,18 @@ use crate::UnsupportedCheck;
 use crate::check::Check;
 use crate::error::Error;
 use crate::filter::Filter;
+use crate::xz::flat::MAX_RATIO;
 use crate::xz::format::*;
+use crate::xz::mt::{Job, Pool, THREADS_MAX, thread_count};
 use crate::xz::stream::{BlockDecoder, DecoderOptions, IndexDecoder};
 use alloc::boxed::Box;
+use alloc::collections::VecDeque;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::fmt;
+use core::sync::atomic::Ordering;
 use std::io::{self, Read, Seek, SeekFrom};
+use std::panic::resume_unwind;
 
 /// Input buffer size for the Index and Block data.
 const BUF_SIZE: usize = 64 << 10;
@@ -116,6 +122,244 @@ struct Current {
     len: usize,
 }
 
+/// A Block given to a worker: its output once decoded, `None` in it if
+/// decoding failed.
+struct Pending {
+    block: usize,
+    id: u64,
+    cost: u64,
+    done: Option<Option<Vec<u8>>>,
+}
+
+/// Read-ahead with [`DecoderOptions::threads`]: the Blocks after the one
+/// being read are read from the file on the caller's thread and decoded by
+/// worker threads with the one-shot Block decoder.
+struct Ahead {
+    pool: Pool,
+    threads: usize,
+    /// `min(memlimit, memlimit_threading)`: compressed plus decoded bytes
+    /// of the queued Blocks, and of the buffers kept for reuse.
+    budget: u64,
+    queue: VecDeque<Pending>,
+    /// The next Block to give to a worker.
+    next: usize,
+    /// Cost of the queued Blocks.
+    used: u64,
+    next_id: u64,
+    spare: Vec<Vec<u8>>,
+    spare_bytes: u64,
+}
+
+impl fmt::Debug for Ahead {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Ahead")
+            .field("threads", &self.threads)
+            .field("queued", &self.queue.len())
+            .field("next", &self.next)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Ahead {
+    fn new(opts: &DecoderOptions, threads: usize) -> Self {
+        Self {
+            // The memory limit is checked here, at the Block Header.
+            pool: Pool::with_stop(opts.memlimit(u64::MAX), false),
+            threads,
+            budget: opts.memlimit.min(opts.memlimit_threading),
+            queue: VecDeque::new(),
+            next: 0,
+            used: 0,
+            next_id: 0,
+            spare: Vec::new(),
+            spare_bytes: 0,
+        }
+    }
+
+    fn buffer(&mut self) -> Vec<u8> {
+        let mut v = self.spare.pop().unwrap_or_default();
+        self.spare_bytes -= v.capacity() as u64;
+        v.clear();
+        v
+    }
+
+    fn recycle(&mut self, v: Vec<u8>) {
+        let size = v.capacity() as u64;
+        if size > 0 && self.used + self.spare_bytes + size <= self.budget {
+            self.spare_bytes += size;
+            self.spare.push(v);
+        }
+    }
+
+    /// Forgets the queued Blocks (the workers skip those not started) and
+    /// goes on from Block `next`.
+    fn reset(&mut self, next: usize) {
+        for p in core::mem::take(&mut self.queue) {
+            if let Some(Some(out)) = p.done {
+                self.recycle(out);
+            }
+        }
+        self.pool.skip_below.store(self.next_id, Ordering::Relaxed);
+        self.used = 0;
+        self.next = next;
+    }
+
+    /// Gives the Blocks from `next` on to the workers: at most `2 * threads`
+    /// queued, within the budget. Stops at a Block that the reader decodes
+    /// itself: too large, over the memory limit, or one that can't be
+    /// read or parsed, so that its error comes from the usual path.
+    fn fill<R: Read + Seek>(
+        &mut self,
+        inner: &mut R,
+        blocks: &[BlockEntry],
+        opts: &DecoderOptions,
+    ) {
+        while self.queue.len() < 2 * self.threads && self.next < blocks.len() {
+            let b = blocks[self.next];
+            let cost = b.total_size() + b.uncompressed_size;
+            if b.uncompressed_size > b.unpadded_size.saturating_mul(MAX_RATIO as u64)
+                || self.used + cost > self.budget
+            {
+                return;
+            }
+            let Ok(job) = self.job(inner, &b, opts) else {
+                return;
+            };
+            // A worker for each Block queued, up to `threads`; if the OS
+            // refuses, those there are carry on.
+            if self.pool.handles.len() < self.threads.min(self.queue.len() + 1) {
+                self.pool.spawn();
+            }
+            if self.pool.handles.is_empty() {
+                self.recycle(job.input);
+                self.recycle(job.out);
+                return;
+            }
+            self.queue.push_back(Pending {
+                block: self.next,
+                id: job.id,
+                cost,
+                done: None,
+            });
+            self.used += cost;
+            self.next += 1;
+            self.pool.send(job);
+        }
+    }
+
+    /// Reads Block `b` from the file into a job.
+    fn job<R: Read + Seek>(
+        &mut self,
+        inner: &mut R,
+        b: &BlockEntry,
+        opts: &DecoderOptions,
+    ) -> io::Result<Job> {
+        let (hdr, header_size) = read_block_header(inner, b)?;
+        if BlockDecoder::mem_usage(&hdr) > opts.memlimit {
+            return Err(Error::MemLimit.into());
+        }
+        let len = usize::try_from(b.total_size() - header_size as u64)
+            .map_err(|_| io::Error::from(Error::MemLimit))?;
+        let mut input = self.buffer();
+        input.resize(len, 0);
+        if let Err(e) = read_full(inner, &mut input) {
+            self.recycle(input);
+            return Err(e);
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        Ok(Job {
+            id,
+            hdr,
+            check: b.check,
+            input,
+            out: self.buffer(),
+            cut: false,
+        })
+    }
+
+    /// Waits for the first queued Block. Its output, or `None` if decoding
+    /// failed: the reader then decodes it itself, for the error at the
+    /// same place as without threads.
+    fn take(&mut self) -> Option<Vec<u8>> {
+        while self.queue.front()?.done.is_none() {
+            let d = {
+                let rx = self.pool.done.lock().unwrap_or_else(|e| e.into_inner());
+                // The pool holds a sender, so this can't fail.
+                rx.recv().expect("xz-native worker threads exited")
+            };
+            if let Some(p) = d.panic {
+                // A bug in the decoder; the queue is dropped so that a
+                // caller that catches the panic doesn't wait for the Block.
+                self.reset(self.next);
+                resume_unwind(p);
+            }
+            self.recycle(d.input);
+            let out = if d.error.is_none() { Some(d.out) } else { None };
+            match self.queue.iter_mut().find(|p| p.id == d.id) {
+                Some(p) => p.done = Some(out),
+                // A Block from before a reset.
+                None => {
+                    if let Some(out) = out {
+                        self.recycle(out);
+                    }
+                }
+            }
+        }
+        let p = self.queue.pop_front()?;
+        self.used -= p.cost;
+        p.done.flatten()
+    }
+}
+
+/// Reads the header of Block `b` and checks it against the Index. Returns
+/// it with its size, with the sizes from the Index filled in; the inner
+/// reader is left after it.
+fn read_block_header<R: Read + Seek>(
+    inner: &mut R,
+    b: &BlockEntry,
+) -> io::Result<(BlockHeader, usize)> {
+    let (mut h, header_size) = read_header_at(inner, b)?;
+    let container = header_size as u64 + b.check.size() as u64;
+    h.compressed_size = Some(b.unpadded_size - container);
+    h.uncompressed_size = Some(b.uncompressed_size);
+    Ok((h, header_size))
+}
+
+/// Reads the header of Block `b` and checks it against the Index. Returns
+/// it with its size; the inner reader is left after it.
+fn read_header_at<R: Read + Seek>(
+    inner: &mut R,
+    b: &BlockEntry,
+) -> io::Result<(BlockHeader, usize)> {
+    inner.seek(SeekFrom::Start(b.compressed_offset))?;
+    let mut hdr = [0u8; 1024];
+    read_full(inner, &mut hdr[..1])?;
+    if hdr[0] == 0 {
+        // An Index Indicator, not a Block Header.
+        return Err(Error::Data.into());
+    }
+    let header_size = (hdr[0] as usize + 1) * 4;
+    // The header and the Index must agree (`lzma_block_compressed_size`).
+    // Checked before reading the header, so a corrupt size byte is a data
+    // error, not a read past the end of the file.
+    let container = header_size as u64 + b.check.size() as u64;
+    if b.unpadded_size <= container {
+        return Err(Error::Data.into());
+    }
+    read_full(inner, &mut hdr[1..header_size])?;
+    let h = decode_block_header(&hdr[..header_size], b.check)?;
+
+    let compressed = b.unpadded_size - container;
+    if h.compressed_size.is_some_and(|c| c != compressed)
+        || h.uncompressed_size
+            .is_some_and(|u| u != b.uncompressed_size)
+    {
+        return Err(Error::Data.into());
+    }
+    Ok((h, header_size))
+}
+
 /// Reader with random access to the uncompressed data of a seekable .xz
 /// file (one or more Streams, any Block size).
 ///
@@ -130,6 +374,16 @@ struct Current {
 /// end, and the decoded size must match the Index. Errors are
 /// [`std::io::Error`]s wrapping an [`Error`] (see [`std::io::Error::get_ref`]).
 /// [`DecoderOptions::concatenated`] is ignored: all Streams are read.
+///
+/// With [`DecoderOptions::threads`], reading in order (from the start, or on
+/// from the end of a Block) decodes the next Blocks on worker threads while
+/// the caller reads, whether or not their headers store their sizes: up to
+/// `2 * threads` Blocks ahead, within
+/// [`memlimit_threading`](DecoderOptions::memlimit_threading). The file is
+/// still read only on the caller's thread. A read after a seek into the
+/// middle of a Block decodes that Block on the caller's thread, and the
+/// Blocks after it ahead. Output and errors are the same as without
+/// threads.
 ///
 /// ```
 /// use std::io::{Cursor, Read, Seek, SeekFrom};
@@ -162,6 +416,12 @@ pub struct XzSeekableReader<R> {
     buf: Box<[u8]>,
     /// Output for data skipped over, allocated on first use.
     scratch: Vec<u8>,
+    /// Worker threads (from [`DecoderOptions::threads`]); read-ahead only
+    /// with two or more.
+    threads: usize,
+    ahead: Option<Box<Ahead>>,
+    /// A Block decoded by a worker, being read: its index and data.
+    served: Option<(usize, Vec<u8>)>,
 }
 
 /// Reads exactly `buf.len()` bytes; the file ending early means it changed
@@ -393,13 +653,25 @@ impl<R: Read + Seek> XzSeekableReader<R> {
     }
 
     /// Opens a .xz file with options. The memory limit applies to the Block
-    /// table (all Indexes) and, separately, to each Block decoder.
+    /// table (all Indexes) and, separately, to each Block decoder. More than
+    /// 16384 threads is [`Error::Options`].
     pub fn with_options(mut inner: R, opts: DecoderOptions) -> io::Result<Self> {
+        if opts.threads > THREADS_MAX {
+            return Err(Error::Options.into());
+        }
         let mut buf = vec![0u8; BUF_SIZE].into_boxed_slice();
         let (blocks, streams) = parse(&mut inner, &opts, &mut buf)?;
         let size = blocks.last().map_or(0, |b| b.uncompressed_end());
         let checks = streams.iter().map(|s| s.check).collect();
+        let threads = if blocks.len() < 2 {
+            1
+        } else {
+            thread_count(opts.threads)
+        };
         Ok(Self {
+            threads,
+            ahead: None,
+            served: None,
             inner,
             opts,
             blocks,
@@ -501,43 +773,14 @@ impl<R: Read + Seek> XzSeekableReader<R> {
     /// Reads Block `i`'s header and checks it against the Index. Returns it
     /// with its size; the inner reader is left after it.
     fn read_header(&mut self, i: usize) -> io::Result<(BlockHeader, usize)> {
-        let b = self.blocks[i];
-        self.inner.seek(SeekFrom::Start(b.compressed_offset))?;
-        let mut hdr = [0u8; 1024];
-        read_full(&mut self.inner, &mut hdr[..1])?;
-        if hdr[0] == 0 {
-            // An Index Indicator, not a Block Header.
-            return Err(Error::Data.into());
-        }
-        let header_size = (hdr[0] as usize + 1) * 4;
-        // The header and the Index must agree (`lzma_block_compressed_size`).
-        // Checked before reading the header, so a corrupt size byte is a
-        // data error, not a read past the end of the file.
-        let container = header_size as u64 + b.check.size() as u64;
-        if b.unpadded_size <= container {
-            return Err(Error::Data.into());
-        }
-        read_full(&mut self.inner, &mut hdr[1..header_size])?;
-        let h = decode_block_header(&hdr[..header_size], b.check)?;
-
-        let compressed = b.unpadded_size - container;
-        if h.compressed_size.is_some_and(|c| c != compressed)
-            || h.uncompressed_size
-                .is_some_and(|u| u != b.uncompressed_size)
-        {
-            return Err(Error::Data.into());
-        }
-        Ok((h, header_size))
+        read_header_at(&mut self.inner, &self.blocks[i])
     }
 
     /// Starts decoding Block `i`: reads and checks its header.
     fn open(&mut self, i: usize) -> io::Result<()> {
         self.cur = None;
         let b = self.blocks[i];
-        let (mut h, header_size) = self.read_header(i)?;
-        let container = header_size as u64 + b.check.size() as u64;
-        h.compressed_size = Some(b.unpadded_size - container);
-        h.uncompressed_size = Some(b.uncompressed_size);
+        let (h, header_size) = read_block_header(&mut self.inner, &b)?;
 
         self.cur = Some(Current {
             index: i,
@@ -554,7 +797,26 @@ impl<R: Read + Seek> XzSeekableReader<R> {
 
     fn read_inner(&mut self, out: &mut [u8]) -> io::Result<usize> {
         let pos = self.pos;
+        // The Block after the one just finished.
+        let mut next = None;
         loop {
+            if let Some((i, data)) = &self.served {
+                let b = &self.blocks[*i];
+                if b.uncompressed_offset <= pos && pos < b.uncompressed_end() {
+                    let at = (pos - b.uncompressed_offset) as usize;
+                    let n = (data.len() - at).min(out.len());
+                    out[..n].copy_from_slice(&data[at..at + n]);
+                    self.pos += n as u64;
+                    return Ok(n);
+                }
+                if pos == b.uncompressed_end() {
+                    next = Some(i + 1);
+                }
+                let (_, data) = self.served.take().unwrap();
+                if let Some(a) = &mut self.ahead {
+                    a.recycle(data);
+                }
+            }
             // Keep the current decoder if it hasn't passed `pos` yet. At the
             // end of a partly read Block, the next Block is opened instead
             // of decoding the rest of this one.
@@ -563,9 +825,20 @@ impl<R: Read + Seek> XzSeekableReader<R> {
                 .as_ref()
                 .is_some_and(|c| c.pos <= pos && (pos < c.end || c.pos == c.end))
             {
-                let i = self.locate(pos);
+                let in_order = next.is_some();
+                let i = next.take().unwrap_or_else(|| self.locate(pos));
                 if i == self.blocks.len() {
                     return Ok(0);
+                }
+                if self.threads > 1
+                    && pos == self.blocks[i].uncompressed_offset
+                    && (in_order || pos == 0)
+                {
+                    self.cur = None;
+                    if let Some(data) = self.read_ahead(i) {
+                        self.served = Some((i, data));
+                        continue;
+                    }
                 }
                 self.open(i)?;
             }
@@ -589,12 +862,25 @@ impl<R: Read + Seek> XzSeekableReader<R> {
             }
             // At the end of this Block: verify it and go on to the next one.
             finish(&mut self.inner, &mut self.buf, c)?;
-            let next = c.index + 1;
-            if next == self.blocks.len() {
-                return Ok(0);
-            }
-            self.open(next)?;
+            next = Some(c.index + 1);
+            self.cur = None;
         }
+    }
+
+    /// Block `i` decoded by a worker, with the Blocks after it given to the
+    /// workers. `None` if it has to be decoded on this thread.
+    fn read_ahead(&mut self, i: usize) -> Option<Vec<u8>> {
+        let a = self
+            .ahead
+            .get_or_insert_with(|| Box::new(Ahead::new(&self.opts, self.threads)));
+        if a.queue.front().is_none_or(|p| p.block != i) {
+            a.reset(i);
+        }
+        a.fill(&mut self.inner, &self.blocks, &self.opts);
+        if a.queue.front().is_none_or(|p| p.block != i) {
+            return None;
+        }
+        a.take()
     }
 }
 

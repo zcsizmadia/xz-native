@@ -44,9 +44,26 @@ fn read_n<R: Read>(r: &mut R, n: usize) -> Vec<u8> {
     out
 }
 
-/// Sequential and random reads must match `original`.
+/// Sequential and random reads must match `original`, without threads and
+/// with read-ahead on four.
 fn check_random_access(label: &str, compressed: &[u8], original: &[u8], seed: u64) {
-    let mut r = open(compressed).unwrap_or_else(|e| panic!("{label}: {e:?}"));
+    for threads in [1, 4] {
+        let label = &format!("{label}, {threads} threads");
+        check_random_access_with(label, compressed, original, seed, threads);
+    }
+}
+
+fn check_random_access_with(
+    label: &str,
+    compressed: &[u8],
+    original: &[u8],
+    seed: u64,
+    threads: usize,
+) {
+    let opts = DecoderOptions::default().threads(threads);
+    let mut r = XzSeekableReader::with_options(Cursor::new(compressed), opts)
+        .map_err(xz_error)
+        .unwrap_or_else(|e| panic!("{label}: {e:?}"));
     assert_eq!(r.uncompressed_size(), original.len() as u64, "{label}");
     assert!(read_all(&mut r).unwrap() == original, "{label}: sequential");
     assert_eq!(r.stream_position().unwrap(), original.len() as u64);
@@ -338,8 +355,18 @@ fn files_dir() -> PathBuf {
 
 /// Error from the streaming decoder and from the seekable reader (at open
 /// or while reading everything).
+/// With read-ahead on four threads, the seekable reader must return the
+/// same.
 fn both(data: &[u8]) -> (Result<Vec<u8>, Error>, Result<Vec<u8>, Error>) {
     let seekable = open(data).and_then(|mut r| read_all(&mut r));
+    let opts = DecoderOptions::default().threads(4);
+    let threaded = XzSeekableReader::with_options(Cursor::new(data), opts)
+        .map_err(xz_error)
+        .and_then(|mut r| read_all(&mut r));
+    assert!(
+        threaded == seekable,
+        "threads: {threaded:?} vs {seekable:?}"
+    );
     (decompress(data), seekable)
 }
 
@@ -1018,4 +1045,133 @@ fn block_shorter_in_the_index_than_in_the_file() {
     let mut r = open(&c).unwrap();
     let mut out = vec![0u8; 100_000];
     assert_eq!(xz_error(r.read_exact(&mut out).unwrap_err()), Error::Data);
+}
+
+/// What a reader returns, read by read: the data and the error that ends
+/// it, if any.
+fn script<R: Read + Seek>(r: &mut R, steps: &[(Option<u64>, usize)]) -> (Vec<u8>, Option<Error>) {
+    let mut out = Vec::new();
+    for &(seek, n) in steps {
+        if let Some(p) = seek {
+            r.seek(SeekFrom::Start(p)).unwrap();
+        }
+        let mut buf = vec![0u8; n];
+        loop {
+            match r.read(&mut buf) {
+                Ok(0) => break,
+                Ok(k) => out.extend_from_slice(&buf[..k]),
+                Err(e) => return (out, Some(xz_error(e))),
+            }
+            if n < 10_000 {
+                // One read per step for small steps.
+                break;
+            }
+        }
+    }
+    (out, None)
+}
+
+/// A multi-Block file as single-threaded `xz --block-size` writes it: no
+/// sizes in the Block Headers, so only the Index locates the Blocks.
+fn unsized_blocks(data: &[u8], block_size: u64) -> Vec<u8> {
+    let opts = xz_native::EncoderOptions::preset(1)
+        .unwrap()
+        .block_size(block_size);
+    let c = xz_native::compress_with_options(data, &opts).unwrap();
+    let mut r = open(&c).unwrap();
+    assert!(r.block_count() > 2);
+    let d = r.block_details(1).unwrap();
+    assert_eq!((d.compressed_size, d.uncompressed_size), (None, None));
+    c
+}
+
+fn reader(c: &[u8], threads: usize) -> Reader<'_> {
+    XzSeekableReader::with_options(Cursor::new(c), DecoderOptions::default().threads(threads))
+        .unwrap()
+}
+
+/// Read-ahead over threads returns what a single thread does, read by read,
+/// on damaged Blocks too: the data before an error, the error, and nothing
+/// for damage in Blocks that are skipped or only partly read.
+#[test]
+fn read_ahead_matches_one_thread_on_damage() {
+    let data = text(200_000, 21);
+    let c = unsized_blocks(&data, 9000);
+    let offsets: Vec<u64> = reader(&c, 1)
+        .blocks()
+        .iter()
+        .map(|b| b.uncompressed_offset)
+        .collect();
+    let index = find_index(&c);
+    let scripts: Vec<Vec<(Option<u64>, usize)>> = vec![
+        // Everything in order, in large and in small reads.
+        vec![(None, 1 << 20)],
+        vec![(None, 3000); 80],
+        // Part of a Block, then on from the start of a later one.
+        vec![(None, 4000), (Some(offsets[3]), 1 << 20)],
+        // From the middle of a Block on.
+        vec![(Some(offsets[5] + 100), 1 << 20)],
+    ];
+    let mut rng = Rng(22);
+    for case in 0..150 {
+        let at = 12 + rng.below((index - 12) as u64) as usize;
+        let mut bad = c.clone();
+        bad[at] ^= 1 << rng.below(8);
+        for (k, steps) in scripts.iter().enumerate() {
+            let one = script(&mut reader(&bad, 1), steps);
+            let four = script(&mut reader(&bad, 4), steps);
+            assert!(
+                one == four,
+                "case {case}, byte {at}, script {k}: {:?} vs {:?}",
+                (one.0.len(), one.1),
+                (four.0.len(), four.1)
+            );
+        }
+    }
+}
+
+#[test]
+fn read_ahead_options() {
+    let data = text(300_000, 23);
+    let c = unsized_blocks(&data, 20_000);
+    for opts in [
+        DecoderOptions::default().threads(0),
+        DecoderOptions::default().threads(2),
+        DecoderOptions::default().threads(64),
+        // Too little memory for any Block: decoded on the caller's thread.
+        DecoderOptions::default().threads(4).memlimit_threading(1),
+        // Room for one Block at a time.
+        DecoderOptions::default()
+            .threads(4)
+            .memlimit_threading(30_000),
+    ] {
+        let mut r = XzSeekableReader::with_options(Cursor::new(&c[..]), opts).unwrap();
+        assert!(read_all(&mut r).unwrap() == data, "{opts:?}");
+        // Again from the start, after reading to the end.
+        r.seek(SeekFrom::Start(0)).unwrap();
+        assert!(read_all(&mut r).unwrap() == data, "{opts:?}");
+    }
+    let too_many = DecoderOptions::default().threads(16385);
+    let r = XzSeekableReader::with_options(Cursor::new(&c[..]), too_many);
+    assert_eq!(r.map_err(xz_error).err(), Some(Error::Options));
+    // One Block: nothing to read ahead.
+    let one = xz_native::compress(&data, 1).unwrap();
+    let mut r = reader(&one, 4);
+    assert!(read_all(&mut r).unwrap() == data);
+}
+
+/// A memory limit below what a Block needs is an error at that Block, as
+/// without threads, also when the Block would be read ahead.
+#[test]
+fn read_ahead_memlimit() {
+    let data = text(100_000, 24);
+    let c = unsized_blocks(&data, 20_000);
+    for threads in [1, 4] {
+        let opts = DecoderOptions::default().threads(threads).memlimit(1 << 16);
+        let mut r = XzSeekableReader::with_options(Cursor::new(&c[..]), opts).unwrap();
+        assert_eq!(
+            script(&mut r, &[(None, 1 << 20)]),
+            (vec![], Some(Error::MemLimit))
+        );
+    }
 }

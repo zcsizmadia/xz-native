@@ -250,7 +250,7 @@ filter chains (`--lzma1`, `--lzma2`, `--x86` and the other BCJ filters,
 | Feature | Decode | Encode |
 |---|---|---|
 | `.xz` (multi-block, concatenated streams, padding) | yes | yes (byte-identical to liblzma) |
-| Seekable `.xz` reading through the Index (`XzSeekableReader`) | yes | - |
+| Seekable `.xz` reading through the Index (`XzSeekableReader`, with multithreaded read-ahead) | yes | - |
 | `.lzma` (LZMA_Alone) | yes | yes (byte-identical) |
 | Raw LZMA1 / LZMA2 streams with filters (`RawDecoder`, `RawEncoder`, `xz --format=raw`) | yes | yes (byte-identical) |
 | `.lz` (lzip, versions 0 and 1, concatenated members, trailing data) | yes | - |
@@ -258,7 +258,7 @@ filter chains (`--lzma1`, `--lzma2`, `--x86` and the other BCJ filters,
 | Block splitting (`block_size`, sync and full flushes, full barriers) | - | yes |
 | Filters: x86, ARM, ARM-Thumb, ARM64, PowerPC, IA-64, SPARC, RISC-V, Delta | yes | yes |
 | Checks: None, CRC32, CRC64, SHA-256 | yes | yes |
-| Multithreading (one-shot and streaming, `threads` options) | yes | yes (byte-identical to liblzma's multithreaded encoder) |
+| Multithreading (one-shot, streaming and seekable, `threads` options) | yes | yes (byte-identical to liblzma's multithreaded encoder) |
 | Async (tokio, futures-io) readers and writers | yes | yes |
 
 ## How it's tested
