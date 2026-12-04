@@ -1135,3 +1135,66 @@ impl MtDecoder {
         Ok(written)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::filter::Filter;
+    use alloc::vec;
+
+    /// A Block that fails: no data.
+    fn failing_job(id: u64) -> Job {
+        Job {
+            id,
+            hdr: BlockHeader {
+                header_size: 12,
+                compressed_size: None,
+                uncompressed_size: None,
+                filters: vec![Filter::Lzma2 { dict_size: 4096 }],
+            },
+            check: Check::None,
+            input: Vec::new(),
+            out: Vec::new(),
+            cut: false,
+        }
+    }
+
+    /// Runs one worker over jobs 0-4 until the queue is empty; the ids of
+    /// the Blocks it decoded.
+    fn decoded(skip_below: u64, stop_on_error: bool) -> Vec<u64> {
+        let (jobs, jobs_rx) = channel();
+        let (done, done_rx) = channel();
+        for id in 0..5 {
+            jobs.send(failing_job(id)).unwrap();
+        }
+        drop(jobs);
+        worker(
+            &Mutex::new(jobs_rx),
+            &done,
+            &Notify::default(),
+            &AtomicU64::new(u64::MAX),
+            &AtomicU64::new(skip_below),
+            stop_on_error,
+            DecoderOptions::default(),
+        );
+        drop(done);
+        done_rx
+            .iter()
+            .map(|d| {
+                assert!(d.error.is_some() && d.panic.is_none());
+                d.id
+            })
+            .collect()
+    }
+
+    /// Jobs below `skip_below` are skipped (the seekable reader's queue
+    /// after a seek), and a failed Block stops the ones after it only with
+    /// `stop_on_error` (the streaming decoder).
+    #[test]
+    fn worker_skips_and_stops() {
+        assert_eq!(decoded(0, false), [0, 1, 2, 3, 4]);
+        assert_eq!(decoded(2, false), [2, 3, 4]);
+        assert_eq!(decoded(0, true), [0]);
+        assert_eq!(decoded(2, true), [2]);
+    }
+}
