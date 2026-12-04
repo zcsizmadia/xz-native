@@ -376,12 +376,14 @@ impl Mf {
         }
     }
 
-    /// Copies up to `out.len()` of the last `*left` encoded bytes (for
-    /// LZMA2 uncompressed chunks; `mf_read()`).
-    pub(crate) fn read_back(&self, out: &mut [u8], left: &mut usize) -> usize {
+    /// Copies up to `out.len()` of the `*left` encoded bytes that end
+    /// `back` bytes before `read_pos` (for LZMA2 uncompressed chunks;
+    /// `mf_read()`).
+    pub(crate) fn read_back(&self, out: &mut [u8], back: usize, left: &mut usize) -> usize {
         debug_assert_eq!(self.read_ahead, 0);
+        debug_assert!(self.read_pos as usize >= back + *left);
         let n = out.len().min(*left);
-        let start = self.read_pos as usize - *left;
+        let start = self.read_pos as usize - back - *left;
         out[..n].copy_from_slice(&self.buf[start..start + n]);
         *left -= n;
         n

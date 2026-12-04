@@ -107,9 +107,13 @@ impl Lzma2Encoder {
     pub(crate) fn new_lz(opts: &LzmaOptions, filters: &[Filter]) -> Result<LzEncoder<Self>> {
         let (mut lzma, mut lz) = LzmaEncoder::new(opts, true)?;
         lzma.out_base = LZMA2_HEADER_MAX;
-        // Keep enough history for uncompressed chunks.
-        if lz.before_size + lz.dict_size < LZMA2_CHUNK_MAX {
-            lz.before_size = LZMA2_CHUNK_MAX - lz.dict_size;
+        // Keep enough history for uncompressed chunks. They are used when a
+        // chunk didn't compress, and the encoder may have read up to
+        // `after_size` bytes ahead, so up to `LZMA2_CHUNK_MAX + after_size`
+        // bytes are needed (the window may move in the middle of an
+        // uncompressed chunk).
+        if lz.before_size + lz.dict_size < LZMA2_CHUNK_MAX + lz.after_size {
+            lz.before_size = LZMA2_CHUNK_MAX + lz.after_size - lz.dict_size;
         }
         let mf = Mf::new(&lz)?;
         Ok(LzEncoder {
@@ -167,6 +171,28 @@ impl Lzma2Encoder {
         self.need_properties = false;
         self.need_state_reset = false;
         self.need_dictionary_reset = false;
+    }
+
+    /// The chunk didn't compress: store it uncompressed, including the
+    /// bytes the encoder read ahead. With those it can exceed
+    /// [`LZMA2_CHUNK_MAX`]; then it is split into two chunks, and
+    /// `compressed_size` holds the size of the second one until it starts
+    /// (liblzma 5.8.5, GHSA-vhhh-g38j-pr8q).
+    fn begin_uncompressed(&mut self, mf: &mut Mf) {
+        self.uncompressed_size += mf.read_ahead as usize;
+        debug_assert!(self.uncompressed_size <= LZMA2_UNCOMPRESSED_MAX as usize);
+        mf.read_ahead = 0;
+        let chunk_max = LZMA2_CHUNK_MAX as usize;
+        if self.uncompressed_size > chunk_max {
+            self.compressed_size = self.uncompressed_size - chunk_max;
+            debug_assert!(self.compressed_size < chunk_max);
+            self.uncompressed_size = chunk_max;
+        } else {
+            self.compressed_size = 0;
+        }
+        self.header_uncompressed();
+        self.need_state_reset = true;
+        self.seq = Seq::UncompressedHeader;
     }
 
     /// `lzma2_header_uncompressed()`.
@@ -273,12 +299,7 @@ impl LzCodecEnc for Lzma2Encoder {
                     }
                     self.compressed_size = self.lzma.out_len();
                     if self.compressed_size >= self.uncompressed_size {
-                        // Didn't compress: store it uncompressed.
-                        self.uncompressed_size += mf.read_ahead as usize;
-                        mf.read_ahead = 0;
-                        self.header_uncompressed();
-                        self.need_state_reset = true;
-                        self.seq = Seq::UncompressedHeader;
+                        self.begin_uncompressed(mf);
                         continue;
                     }
                     self.header_lzma();
@@ -307,11 +328,24 @@ impl LzCodecEnc for Lzma2Encoder {
                     self.seq = Seq::UncompressedCopy;
                 }
                 Seq::UncompressedCopy => {
-                    *out_pos += mf.read_back(&mut out[*out_pos..], &mut self.uncompressed_size);
+                    // `compressed_size` is the size of the second chunk (or
+                    // zero), which follows this one in the window.
+                    *out_pos += mf.read_back(
+                        &mut out[*out_pos..],
+                        self.compressed_size,
+                        &mut self.uncompressed_size,
+                    );
                     if self.uncompressed_size != 0 {
                         return Ok(false);
                     }
-                    self.seq = Seq::Init;
+                    if self.compressed_size > 0 {
+                        self.uncompressed_size = self.compressed_size;
+                        self.compressed_size = 0;
+                        self.header_uncompressed();
+                        self.seq = Seq::UncompressedHeader;
+                    } else {
+                        self.seq = Seq::Init;
+                    }
                 }
             }
         }
@@ -510,6 +544,54 @@ mod tests {
             let (u, w, p) = dec.decode(&packed, &mut out).unwrap();
             assert_eq!((u, w, p), (packed.len(), input.len(), Progress::End), "{i}");
             assert!(out[..w] == input[..], "{i}");
+        }
+    }
+
+    /// An uncompressed run longer than [`LZMA2_CHUNK_MAX`] (possible with
+    /// the bytes read ahead) is split into two uncompressed chunks
+    /// (GHSA-vhhh-g38j-pr8q). Real input hasn't been found to trigger it,
+    /// so the state is set up directly: the whole input is read ahead.
+    #[test]
+    fn oversized_uncompressed_run_is_split() {
+        let chunk_max = LZMA2_CHUNK_MAX as usize;
+        for (extra, mf) in [(1, MatchFinder::Bt4), (4_000, MatchFinder::Hc4)] {
+            let input = data(chunk_max + extra, 3);
+            let o = LzmaOptions {
+                dict_size: 4096,
+                ..opts(Mode::Normal, mf, 64)
+            };
+            let mut lz = Lzma2Encoder::new_lz(&o, &[]).unwrap();
+            let mut ip = 0;
+            lz.fill_window(&input, &mut ip, MfAction::Finish).unwrap();
+            assert_eq!(ip, input.len());
+            lz.mf.skip(input.len() as u32);
+            assert_eq!(lz.mf.unencoded() as usize, input.len());
+            lz.codec.begin_uncompressed(&mut lz.mf);
+
+            let mut packed = vec![0u8; input.len() + 64];
+            let (mut ip, mut op) = (0, 0);
+            assert!(
+                lz.code(&[], &mut ip, &mut packed, &mut op, MfAction::Finish)
+                    .unwrap()
+            );
+            packed.truncate(op);
+            // Two uncompressed chunks (the first resets the dictionary),
+            // then the end marker.
+            let second = 3 + chunk_max;
+            assert_eq!(packed.len(), second + 3 + extra + 1, "{extra}");
+            assert_eq!(packed[..3], [1, 0xFF, 0xFF]);
+            let size = extra - 1;
+            assert_eq!(
+                packed[second..second + 3],
+                [2, (size >> 8) as u8, size as u8]
+            );
+            assert_eq!(packed[packed.len() - 1], 0);
+
+            let mut dec = LzDriver::new(Lzma2Decoder::new(), o.dict_size).unwrap();
+            let mut out = vec![0u8; input.len() + 1];
+            let (u, w, p) = dec.decode(&packed, &mut out).unwrap();
+            assert_eq!((u, w, p), (packed.len(), input.len(), Progress::End));
+            assert!(out[..w] == input[..]);
         }
     }
 
