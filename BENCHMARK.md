@@ -1,6 +1,7 @@
 # Benchmarks
 
-xz-native compared with C liblzma 5.8.4, lzma-rust2 (the fastest pure-Rust
+xz-native compared with C liblzma (5.8.5 on the EPYC single-thread
+tables, 5.8.4 elsewhere), lzma-rust2 (the fastest pure-Rust
 alternative) and the `xz` CLI. Numbers are throughput of the uncompressed
 data in MiB/s (higher is better). The fastest result in each row is in bold.
 Comparisons are speed ratios, xz-native's throughput over the other's:
@@ -16,9 +17,9 @@ releases and adding more platforms and the Silesia corpus.
 
 ## Machines
 
-| | CPU | OS | C liblzma 5.8.4 build |
+| | CPU | OS | C liblzma build |
 |---|---|---|---|
-| **Linux** | AMD EPYC 7543 (Zen 3), one core pinned with `taskset` on an idle NUMA node | Ubuntu 22.04 | GCC 11, with liblzma's x86-64 assembly decoder; both builds below |
+| **Linux** | AMD EPYC 7543 (Zen 3), one core pinned with `taskset` on an idle NUMA node | Ubuntu 22.04 | GCC 11, with liblzma's x86-64 assembly decoder; 5.8.4 both builds below, 5.8.5 tuned |
 | **Windows** | Intel i7-12800H (Alder Lake) | Windows 11 | MSVC, without assembly (what `xz2`/`liblzma` build on Windows) |
 | **Linux, small** | AMD Ryzen 5 3500U (Zen+, 4 MB L3), one core pinned | Ubuntu 26.04 (glibc 2.43, THP `madvise`) | GCC (`liblzma-sys`); also Ubuntu's `xz` 5.8.3 |
 
@@ -95,16 +96,19 @@ The decode benchmarks decompress them after compressing with `xz -1` and
 "One-shot" is `decompress`, "XzReader" is the streaming `std::io::Read`
 adapter.
 
-**Linux (EPYC 7543)**: xz-native, lzma-rust2 and the tuned liblzma at b0ca9cb,
-the `liblzma-sys` build at 223f72c (the C library is the same source in both)
+**Linux (EPYC 7543)**, at 5c74aa9 (1.2.0), run like the compression table
+below: one job per CCD on node 1, C liblzma 5.8.5 built like liblzma's own
+build, 5.8.4 from `liblzma-sys` 0.4.9 tuned and plain (the C decoder didn't
+change between 5.8.4 and 5.8.5 except for one `sbb` in the assembly, so the
+5.8.4 and 5.8.5 columns differ by build layout only)
 
-| Input | xz-native one-shot | xz-native XzReader | lzma-rust2 | C liblzma, tuned | C liblzma, `liblzma-sys` |
-|---|---|---|---|---|---|
-| text, xz -1 | 121.4 | 121.1 | 73.5 | **122.4** | 109.1 |
-| text, xz -6 | **133.2** | 132.1 | 79.9 | 132.1 | 117.9 |
-| binary, xz -1 | **98.1** | 97.0 | 62.9 | 96.7 | 91.3 |
-| binary, xz -6 | **181.1** | 177.5 | 105.0 | 175.4 | 158.7 |
-| random (GiB/s) | **15.4** | 6.9-8.4 | 0.42-0.43 | 5.1-6.7 | 1.07 |
+| Input | xz-native one-shot | xz-native XzReader | lzma-rust2 | C 5.8.5, tuned | C 5.8.4, tuned | C 5.8.4, `liblzma-sys` |
+|---|---|---|---|---|---|---|
+| text, xz -1 | 124.0 | 121.9 | 73.4 | **125.1** | 122.4 | 110.5 |
+| text, xz -6 | 134.9 | 133.8 | 79.8 | **135.2** | 132.0 | 120.0 |
+| binary, xz -1 | **98.7** | 96.8 | 61.8 | 97.6 | 96.9 | 91.3 |
+| binary, xz -6 | **183.0** | 180.0 | 105.2 | 179.8 | 176.9 | 160.2 |
+| random (GiB/s) | **15.4-16.2** | 7.3-8.5 | 0.41-0.42 | 6.3-6.7 | 6.5 | 1.1 |
 
 **Windows (i7-12800H, mains power, High performance plan)**, at ae85aee.
 MSVC can't build liblzma's x86-64 assembly decoder (GCC/Clang inline asm),
@@ -128,10 +132,12 @@ The `liblzma-sys` numbers are 2-11% lower than at da40bf3 (83.3, 92.3,
 over it is this laptop's conditions or the MSVC version, not xz-native.
 
 Against the tuned liblzma (assembly decoder, CLMUL CRC64), xz-native is
-about even. This run has it at 0.99-1.03x one-shot and 0.99-1.01x through
-`XzReader` (the like-for-like comparison: the liblzma column is its
-streaming `Read` adapter); runs at fbc016c and 50313e9 had 0.97-1.00x and
-0.95-0.98x, and 1.01-1.03x and 0.99-1.02x. Both libraries executed the
+about even. The 1.2.0 run has it at 1.01-1.03x one-shot and 1.00-1.02x
+through `XzReader` against 5.8.4, and 0.99-1.02x and 0.97-1.00x against
+5.8.5, whose build happened to come out 1-2% faster than 5.8.4's with the
+same decoder (1.08-1.14x and 1.05-1.12x against `liblzma-sys`). Earlier
+runs at b0ca9cb, fbc016c and 50313e9 had 0.99-1.03x and 0.99-1.01x,
+0.97-1.00x and 0.95-0.98x, and 1.01-1.03x and 0.99-1.02x. Both libraries executed the
 same instructions in those runs
 (`perf stat`, to 0.002%): the ratio moves by about 3% between builds and
 runs with code layout. Two builds with the same library code (eb0213b and
@@ -269,27 +275,30 @@ output reserved in full up front was 1.5% slower (more page faults).
 xz-native and C liblzma produce identical output. lzma-rust2 has no extreme
 mode, so its -9e column is its plain -9.
 
-**Linux (EPYC 7543)**, at b0ca9cb (the `liblzma-sys` column at 223f72c;
-that C build hasn't changed since). Ratios are xz-native over the tuned
-build, then over the `liblzma-sys` build.
+**Linux (EPYC 7543)**, at 5c74aa9 (1.2.0), each implementation on its own
+core of node 1, eight at once on separate CCDs. C liblzma 5.8.5 is built
+like liblzma's own build from a local copy of `liblzma-sys` 0.4.9 with the
+5.8.5 source (no `liblzma-sys` release bundles 5.8.5 yet); the 5.8.4
+columns are `liblzma-sys` 0.4.9 as `xz-bench` builds it, tuned and plain.
+Ratios are xz-native over each C build.
 
-| Data, preset | xz-native | lzma-rust2 | C liblzma, tuned | C liblzma, `liblzma-sys` | xz-native / tuned | xz-native / `liblzma-sys` |
-|---|---|---|---|---|---|---|
-| text -0 | **30.7** | 22.1 | 19.7 | 19.0 | 1.56x | 1.62x |
-| text -1 | **22.0** | 17.5 | 15.4 | 14.7 | 1.43x | 1.50x |
-| text -6 | **4.23** | 3.49 | 3.86 | 3.47 | 1.10x | 1.22x |
-| text -9 | **4.15** | 3.25 | 3.53 | 3.38 | 1.18x | 1.23x |
-| text -9e | **4.17** | 3.23 | 3.53 | 3.41 | 1.18x | 1.22x |
-| binary -0 | **25.3** | 18.8 | 17.8 | 16.7 | 1.42x | 1.51x |
-| binary -1 | **21.1** | 17.0 | 15.5 | 14.8 | 1.36x | 1.43x |
-| binary -6 | **4.79** | 3.43 | 4.24 | 3.70 | 1.13x | 1.29x |
-| binary -9 | **4.51** | 3.21 | 3.87 | 3.51 | 1.17x | 1.28x |
-| binary -9e | **3.26** | 3.19 | 2.85 | 2.65 | 1.14x | 1.23x |
-| random -0 | **13.4** | 8.31 | 7.85 | 7.65 | 1.71x | 1.75x |
-| random -1 | **12.5** | 8.36 | 7.67 | 7.26 | 1.63x | 1.72x |
-| random -6 | **10.3** | 6.73 | 6.19 | 6.04 | 1.66x | 1.71x |
-| random -9 | **8.92** | 4.87 | 4.67 | 4.67 | 1.91x | 1.91x |
-| random -9e | **8.93** | 4.84 | 4.68 | 4.67 | 1.91x | 1.91x |
+| Data, preset | xz-native | lzma-rust2 | C 5.8.5, tuned | C 5.8.4, tuned | C 5.8.4, `liblzma-sys` | / 5.8.5 | / 5.8.4 tuned | / `liblzma-sys` |
+|---|---|---|---|---|---|---|---|---|
+| text -0 | **31.0** | 21.9 | 20.1 | 19.7 | 18.7 | 1.54x | 1.57x | 1.66x |
+| text -1 | **21.9** | 17.3 | 16.0 | 15.6 | 14.8 | 1.37x | 1.40x | 1.48x |
+| text -6 | **4.27** | 3.34 | 3.86 | 3.63 | 3.52 | 1.11x | 1.18x | 1.21x |
+| text -9 | **4.24** | 3.24 | 3.76 | 3.51 | 3.39 | 1.13x | 1.21x | 1.25x |
+| text -9e | **4.25** | 3.24 | 3.78 | 3.55 | 3.43 | 1.12x | 1.20x | 1.24x |
+| binary -0 | **25.5** | 18.7 | 18.4 | 17.7 | 16.9 | 1.39x | 1.44x | 1.51x |
+| binary -1 | **20.7** | 16.2 | 15.8 | 15.2 | 14.8 | 1.31x | 1.36x | 1.39x |
+| binary -6 | **4.75** | 3.36 | 4.37 | 4.22 | 3.78 | 1.09x | 1.13x | 1.26x |
+| binary -9 | **4.55** | 3.20 | 4.11 | 3.90 | 3.57 | 1.10x | 1.17x | 1.27x |
+| binary -9e | **3.30** | 3.19 | 2.97 | 2.87 | 2.65 | 1.11x | 1.15x | 1.25x |
+| random -0 | **13.6** | 8.31 | 8.63 | 7.96 | 7.88 | 1.58x | 1.71x | 1.73x |
+| random -1 | **12.1** | 8.02 | 8.33 | 7.40 | 7.45 | 1.46x | 1.64x | 1.63x |
+| random -6 | **11.6** | 6.33 | 7.18 | 6.11 | 6.10 | 1.62x | 1.90x | 1.90x |
+| random -9 | **11.9** | 4.62 | 7.18 | 4.57 | 4.46 | 1.66x | 2.60x | 2.67x |
+| random -9e | **11.8** | 4.77 | 7.21 | 4.52 | 4.47 | 1.64x | 2.61x | 2.65x |
 
 At presets 6 and up, the binary tree match finder dominates. Its tree walk
 waits on memory, and with 4 KiB pages most steps also miss the TLB; since
@@ -297,11 +306,24 @@ waits on memory, and with 4 KiB pages most steps also miss the TLB; since
 tables, which cuts those misses by about 90% and makes presets 6-9e
 10-13% faster where the kernel's THP mode is `madvise` (Ubuntu's default,
 and this machine's; liblzma doesn't ask, so it runs on 4 KiB pages). The
-lead on text and binary went from 1.03-1.08x to 1.10-1.18x. Before that,
+lead on text and binary over 5.8.4 went from 1.03-1.08x to 1.10-1.18x
+(1.13-1.21x in the 1.2.0 run). Before that,
 it was 0.96-1.01x until the match finders prefetched the next position's
 hash bucket ([#113], [#94]), and binary -9e was 0.93x until [#89] priced
 long matches once per distance ([#88]). The fast presets keep their lead,
 which comes from the range encoder (see below).
+
+liblzma 5.8.5 added the same kind of prefetch (four positions ahead,
+including the 3-byte bucket), which makes it 2-7% faster on text and
+binary and about 1.6x faster on random data at -9 than 5.8.4. Since
+[#212] xz-native's binary trees prefetch the same way, which, with the other changes since b0ca9cb,
+made random -9/-9e about 33% faster (its hash chains, presets 0-3, gained nothing
+from it and keep the next position). Against 5.8.5 the lead is 1.09-1.13x
+on text and binary at -6..-9e, 1.31-1.54x at -0/-1, and 1.46-1.66x on
+random data. Byte identity with 5.8.5 holds for all fifteen cases (the
+benchmark checks it before timing).
+
+[#212]: https://github.com/zcsizmadia/xz-native/pull/212
 
 [#167]: https://github.com/zcsizmadia/xz-native/pull/167
 
@@ -421,9 +443,10 @@ numbers below).
 | CRC64 | **65-70** | 1.5-1.6 |
 | SHA-256 | 1.9-2.0 | |
 
-On the EPYC 7543 (Zen 3, no VPCLMULQDQ) CRC32 and CRC64 reach 25.7-27.5
-GiB/s, against 13.3-13.8 GiB/s for the tuned liblzma (CLMUL, 1.9-2.1x) and
-2.1 and 1.2 GiB/s for `liblzma-sys`; SHA-256 runs at 1.4-1.5 GiB/s.
+On the EPYC 7543 (Zen 3, no VPCLMULQDQ), at 5c74aa9, CRC32 and CRC64 reach
+27.0-27.5 GiB/s, against 13.4-13.8 GiB/s for the tuned liblzma 5.8.4 and
+5.8.5 alike (CLMUL, 2.0x) and 2.1 and 1.2 GiB/s for `liblzma-sys`; SHA-256
+runs at 1.42-1.46 GiB/s.
 
 ## Small Linux machine
 
