@@ -9,6 +9,15 @@ Stability section. Before 1.0, a minor version could change the API.
 
 ## [Unreleased]
 
+### Fixed
+- LZMA2 encoder: a chunk that didn't compress could be stored as one
+  uncompressed chunk larger than 64 KiB when the encoder had read ahead,
+  which writes invalid LZMA2 data; with a dictionary under 64 KiB the
+  window also might not hold all of it. Ported from liblzma 5.8.5
+  (GHSA-vhhh-g38j-pr8q): such a run becomes two uncompressed chunks, and
+  the window keeps 64 KiB plus the read-ahead of history. No input is known
+  to trigger it; other output is unchanged (#205).
+
 ## [1.1.0+xz.5.8.4]
 
 Still compatible with xz/liblzma 5.8.4. New non-blocking `poll_*` methods
