@@ -1016,6 +1016,48 @@ mod tests {
         (r.served.as_ref().map(|s| s.0), queued, a.next, a.next_id)
     }
 
+    /// A reader that counts the bytes read through it.
+    struct Counting<'a> {
+        inner: io::Cursor<&'a [u8]>,
+        read: u64,
+    }
+
+    impl Read for Counting<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let n = self.inner.read(buf)?;
+            self.read += n as u64;
+            Ok(n)
+        }
+    }
+
+    impl Seek for Counting<'_> {
+        fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+            self.inner.seek(pos)
+        }
+    }
+
+    /// Reading on in order from a Block a worker decoded takes the next
+    /// Block from the queue: each Block is read from the file once, none
+    /// is opened again here.
+    #[test]
+    fn read_ahead_reads_each_block_once() {
+        let (c, data) = file(20);
+        let src = Counting {
+            inner: io::Cursor::new(&c),
+            read: 0,
+        };
+        let opts = DecoderOptions::default().threads(4);
+        let mut r = XzSeekableReader::with_options(src, opts).unwrap();
+        let start = r.inner.read;
+        let mut buf = vec![0u8; 4096 + 1];
+        r.read_exact(&mut buf).unwrap();
+        assert!(buf == data[..buf.len()]);
+        // Block 1 served, 2 to 8 queued: Blocks 0 to 8 were read.
+        assert_eq!(r.served.as_ref().map(|s| s.0), Some(1));
+        let queued: u64 = r.blocks()[..9].iter().map(|b| b.total_size()).sum();
+        assert_eq!(r.inner.read - start, queued);
+    }
+
     /// Read-ahead runs from the start and when reading on in order, keeps
     /// `2 * threads` Blocks queued on `threads` workers, and starts over
     /// after a seek, skipping the Blocks queued before it.
@@ -1031,6 +1073,8 @@ mod tests {
         // On into Block 1.
         read(&mut r, &data, 4096);
         assert_eq!(state(&r), (Some(1), (2..9).collect(), 9, 9));
+        // Reading in order, nothing was decoded or skipped on this thread.
+        assert!(r.cur.is_none() && r.scratch.is_empty());
         // A seek into Block 5: decoded here, the queue stays.
         r.seek(SeekFrom::Start(5 * 4096 + 10)).unwrap();
         read(&mut r, &data, 1);
