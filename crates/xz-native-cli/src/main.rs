@@ -1,5 +1,5 @@
 //! `xz-native`: an xz-compatible command line tool on the xz-native
-//! library. It follows xz 5.8.4 (`src/xz` in `third_party/xz`) for the
+//! library. It follows xz 5.8.5 (`src/xz` in `third_party/xz`) for the
 //! options it supports, the file handling and the defaults, so its .xz
 //! output is the same as xz's for the same options.
 

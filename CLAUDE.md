@@ -1,6 +1,6 @@
 # xz-native
 
-Pure Rust XZ/LZMA library, compatible with xz/liblzma 5.8.4. Sibling of the
+Pure Rust XZ/LZMA library, compatible with xz/liblzma 5.8.5. Sibling of the
 C# project [Lzma.Net](https://github.com/zcsizmadia/Lzma.Net). Design,
 decisions and roadmap: [docs/PROPOSAL.md](docs/PROPOSAL.md).
 
@@ -10,7 +10,7 @@ decisions and roadmap: [docs/PROPOSAL.md](docs/PROPOSAL.md).
    `cargo bench -p xz-bench` before and after hot-path changes.
 2. Pure Rust library: no C in `crates/xz-native`. C liblzma is allowed only
    in `crates/xz-bench` and `fuzz/` as a reference.
-3. liblzma 5.8.4 behavior: port from `third_party/xz` (read-only reference).
+3. liblzma 5.8.5 behavior: port from `third_party/xz` (read-only reference).
 4. Tests for every change; formats need interop or differential coverage.
 
 ## Commands
@@ -44,7 +44,7 @@ and `xz` 5.8.4 is in `/ucrt64/bin`.
 - CPU-specific code goes behind runtime detection in `cpu.rs`, with a
   portable fallback tested via the `portable` feature.
 - Versioning: SemVer with the matched xz version as build metadata
-  (`0.1.0+xz.5.8.4`), tags `vX.Y.Z` (see PROPOSAL.md).
+  (`1.2.0+xz.5.8.5`), tags `vX.Y.Z` (see PROPOSAL.md).
 
 ## Git and GitHub
 

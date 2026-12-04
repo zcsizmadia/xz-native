@@ -90,7 +90,7 @@ pub enum Mode {
 /// # Ok::<(), xz_native::Error>(())
 /// ```
 ///
-/// The same options give byte-identical output with liblzma 5.8.4. The
+/// The same options give byte-identical output with liblzma 5.8.5. The
 /// struct is `#[non_exhaustive]`: it can't be built with a struct literal
 /// outside this crate, so fields can be added in later versions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

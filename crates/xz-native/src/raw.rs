@@ -258,7 +258,7 @@ enum EncoderKind {
 }
 
 /// Streaming raw LZMA1/LZMA2 encoder (`lzma_raw_encoder()`). The output is
-/// byte-identical to liblzma 5.8.4's for the same options.
+/// byte-identical to liblzma 5.8.5's for the same options.
 #[derive(Debug)]
 pub struct RawEncoder {
     inner: EncoderKind,

@@ -12,14 +12,14 @@ In priority order:
    [Benchmarks](#benchmarks)).
 2. **Pure Rust.** No C code in the library, no C toolchain needed by users.
    `no_std` + `alloc` support; wasm works.
-3. **Compatibility with xz 5.8.4.** Same accepted/rejected inputs and the
+3. **Compatibility with xz 5.8.5.** Same accepted/rejected inputs and the
    same output as liblzma, and later byte-identical encoder output per
    preset.
 4. **Full testing.** Unit tests, the xz test files, `xz` CLI interop,
    differential tests against C liblzma, CI fuzzing, Miri (including big
    endian) and a cross-platform CI matrix.
 
-The xz 5.8.4 C source (`third_party/xz`, a git submodule) is the reference
+The xz 5.8.5 C source (`third_party/xz`, a git submodule) is the reference
 and inspiration for the algorithms. It is never compiled into the library.
 Lzma.Net's structure, tests and performance lessons are reused where they
 apply.
@@ -42,7 +42,7 @@ apply.
 - **Checks:** None, CRC32, CRC64, SHA-256 (other IDs are skipped, as in
   liblzma).
 - **Encoder:** presets 0-9 and extreme, match finders hc3/hc4/bt2/bt3/bt4,
-  all LZMA options, byte-identical output with xz 5.8.4.
+  all LZMA options, byte-identical output with xz 5.8.5.
 - **Decoder:** memory limit, concatenated streams, strictness equal to
   liblzma.
 - **Multithreading:** block-parallel encoding (byte-identical to liblzma's
@@ -76,7 +76,7 @@ crates/xz-native/   the library (no_std + alloc; `std` feature for io)
 crates/xz-bench/    criterion benchmarks, the liblzma differential test and
                     the encoder byte-identity tests
 fuzz/               cargo-fuzz targets (incl. differential vs liblzma)
-third_party/xz/     xz 5.8.4 source (reference only)
+third_party/xz/     xz 5.8.5 source (reference only)
 ```
 
 ## Implementation notes
@@ -109,7 +109,7 @@ third_party/xz/     xz 5.8.4 source (reference only)
   decoder (one byte at a time near the error), so the error and the data
   before it are the same as without threads. Headers, Index, Footer and
   Padding errors wait in the queue behind the Blocks before them.
-- **Encoder:** a line-by-line port of liblzma 5.8.4 (window sizes and
+- **Encoder:** a line-by-line port of liblzma 5.8.5 (window sizes and
   sliding, hash tables and their normalization at 2^32, match finders,
   price tables, optimal parsing, LZMA2 chunking), so that the same options
   and the same input give the same bytes. Two differences in mechanics:

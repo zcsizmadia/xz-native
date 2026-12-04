@@ -303,7 +303,7 @@ fn encode_all(
 
 /// Compresses `data` to .xz with a preset (0-9, optionally ORed with
 /// [`crate::PRESET_EXTREME`]) and a CRC64 check, like `xz -6`. The output
-/// is byte-identical to liblzma 5.8.4's for the same options.
+/// is byte-identical to liblzma 5.8.5's for the same options.
 ///
 /// # Errors
 ///
@@ -352,7 +352,7 @@ pub fn decompress_raw(input: &[u8], opts: &RawOptions) -> Result<Vec<u8>> {
 }
 
 /// Compresses `data` to a raw LZMA1 or LZMA2 stream (`xz --format=raw`).
-/// The output is byte-identical to liblzma 5.8.4's for the same options.
+/// The output is byte-identical to liblzma 5.8.5's for the same options.
 ///
 /// ```
 /// use xz_native::{RawMethod, RawOptions, compress_raw, decompress_raw};

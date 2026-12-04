@@ -9,6 +9,22 @@ Stability section. Before 1.0, a minor version could change the API.
 
 ## [Unreleased]
 
+## [1.2.0+xz.5.8.5]
+
+Compatible with xz/liblzma 5.8.5 (released 2026-12-03, #205). Ports its
+two security fixes that apply here, its faster x86 BCJ filter and its hash
+bucket prefetching, and the CLI's cgroup v2 memory limit. The encoder
+output is byte-identical to liblzma 5.8.5's; it differs from 5.8.4's only
+where 5.8.4 wrote invalid LZMA2 data. The `third_party/xz` reference and
+the xz test files are 5.8.5. `XZ_VERSION` is `"5.8.5"` and
+`XZ_VERSION_NUMBER` `50080052`.
+
+The other 5.8.5 fixes don't apply: there is no way to reinitialize a
+coder (its threaded encoder and memory-accounting fixes), the threaded
+decoder already reported the right memory usage after `Error::MemLimit`
+(now tested, #209), and `.lzma` files with a known size and an end marker
+already decoded in any split (tukaani-project/xz#260).
+
 ### Fixed
 - LZMA2 encoder: a chunk that didn't compress could be stored as one
   uncompressed chunk larger than 64 KiB when the encoder had read ahead,
@@ -457,7 +473,8 @@ First release. Compatible with xz/liblzma 5.8.4.
   the `portable` feature disables them.
 - `no_std` + `alloc` without the default `std` feature. MSRV 1.89.
 
-[Unreleased]: https://github.com/zcsizmadia/xz-native/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/zcsizmadia/xz-native/compare/v1.2.0...HEAD
+[1.2.0+xz.5.8.5]: https://github.com/zcsizmadia/xz-native/compare/v1.1.0...v1.2.0
 [1.1.0+xz.5.8.4]: https://github.com/zcsizmadia/xz-native/compare/v1.0.2...v1.1.0
 [1.0.2+xz.5.8.4]: https://github.com/zcsizmadia/xz-native/compare/v1.0.1...v1.0.2
 [1.0.1+xz.5.8.4]: https://github.com/zcsizmadia/xz-native/compare/v1.0.0...v1.0.1

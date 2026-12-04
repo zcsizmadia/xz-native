@@ -17,7 +17,7 @@ version and published as a GitHub security advisory and a RustSec advisory.
 
 - Memory unsafety, panics, infinite loops or excessive memory use on any
   input (decoders must return an error instead).
-- Accepting data that xz/liblzma 5.8.4 rejects in a way that could hide
+- Accepting data that xz/liblzma 5.8.5 rejects in a way that could hide
   corruption, or output that differs from liblzma's for valid input.
 - Bypassing the decoder memory limit.
 
@@ -26,7 +26,7 @@ version and published as a GitHub security advisory and a RustSec advisory.
 - `unsafe` is limited to SIMD intrinsics and a few hot-path reads, each with
   a SAFETY comment and debug assertions.
 - Every push is fuzzed (including differential fuzzing against C liblzma),
-  with longer nightly runs; tests include the xz 5.8.4 test files and
+  with longer nightly runs; tests include the xz 5.8.5 test files and
   mutated streams compared with liblzma.
 - Dependencies are checked with `cargo-deny` (RustSec advisories, licenses).
   The library itself has no dependencies.

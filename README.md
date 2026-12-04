@@ -1,6 +1,6 @@
 # xz-native
 
-**xz/liblzma 5.8.4, rewritten in Rust:** the same file format and the same
+**xz/liblzma 5.8.5, rewritten in Rust:** the same file format and the same
 strictness on bad input, at liblzma's speed, without the C, the
 build scripts or the memory-safety risk. Sibling of the C# library
 [Lzma.Net](https://github.com/zcsizmadia/Lzma.Net).
@@ -17,7 +17,7 @@ build scripts or the memory-safety risk. Sibling of the C# library
 > **Status:** stable since 1.0: only a major release breaks code (see
 > [Stability](#stability)). Decoding of `.xz`, `.lzma` and `.lz` and
 > encoding of `.xz` and `.lzma` are heavily tested; the encoder output is
-> byte-identical to liblzma 5.8.4 for the same options. See the
+> byte-identical to liblzma 5.8.5 for the same options. See the
 > [roadmap](docs/PROPOSAL.md#milestones) and the
 > [issues](https://github.com/zcsizmadia/xz-native/issues).
 
@@ -56,7 +56,7 @@ build scripts or the memory-safety risk. Sibling of the C# library
   About 1.5x faster than [lzma-rust2](https://crates.io/crates/lzma-rust2),
   the fastest pure-Rust alternative, at decompression, and 1.1-1.5x at
   compression (presets 0-9; it has no extreme mode).
-- **Drop-in compatible.** Matches liblzma 5.8.4's behavior, including which
+- **Drop-in compatible.** Matches liblzma 5.8.5's behavior, including which
   corrupt files it rejects and with which error. It's checked against xz's own
   test files, the `xz` CLI and differential tests with C liblzma. The encoder
   writes byte-identical output to liblzma for the same options.
@@ -84,7 +84,7 @@ let compressed = xz_native::compress(&data, 6)?; // like `xz -6`
 
 Compression options follow liblzma: presets 0-9 (`| PRESET_EXTREME` for
 `-e`), or any LZMA2 options, check, filter chain and Block size. Given all
-input at once, the output is byte-identical to liblzma 5.8.4 (and to
+input at once, the output is byte-identical to liblzma 5.8.5 (and to
 `xz -T1`):
 
 ```rust
@@ -172,7 +172,7 @@ xz_native::tokio::XzReader::new(file).read_to_string(&mut text).await?;
 
 ### Byte identity
 
-Every encoder writes the same bytes as liblzma 5.8.4 given the same options
+Every encoder writes the same bytes as liblzma 5.8.5 given the same options
 and the same sequence of calls:
 
 - **Single-threaded** (`threads == 1`): identical when all input is given
@@ -227,7 +227,7 @@ takes OS calls, which this crate avoids).
 
 `crates/xz-native-cli` builds `xz-native`, an `xz`-compatible command
 (named so that it doesn't shadow the system `xz`). For the options it
-supports it writes the same bytes as `xz` 5.8.4 and follows its defaults
+supports it writes the same bytes as `xz` 5.8.5 and follows its defaults
 and file handling (multithreaded by default, memory limits, suffixes,
 `--keep`/`--force`/`--stdout`, `XZ_OPT`, exit statuses):
 
@@ -268,11 +268,11 @@ behavior, so testing is layered:
 
 | Layer | What it checks |
 |---|---|
-| **xz's own test suite** | Every `.xz`, `.lzma` and `.lz` file from xz 5.8.4's `tests/files`: good files must match `xz -dc`, bad ones must fail, and unsupported ones must fail with `Error::Options`. |
+| **xz's own test suite** | Every `.xz`, `.lzma` and `.lz` file from xz 5.8.5's `tests/files`: good files must match `xz -dc`, bad ones must fail, and unsupported ones must fail with `Error::Options`. |
 | **`xz` CLI interop** | Dozens of `xz` option sets (presets, `-e`, every check, lc/lp/pb, every BCJ filter, Delta, multi-Block and `-T4`, concatenated streams) over a corpus of text, binary, random, periodic and edge-size inputs. Each is decoded one-shot, streamed through 1-byte buffers, and through `XzReader` with 1-20 threads. |
 | **Differential tests vs C liblzma** | Tens of thousands of mutated streams (bit flips, header damage, truncation, insertion), single- and multi-Block, `.xz`/`.lzma`/`.lz`. Ours and liblzma must agree on success or failure and produce identical output, across every decode path: one-shot, streaming, threaded. |
 | **Strictness regressions** | Hand-built corruptions: chunk sizes off by one, non-canonical VLIs, Index record counts, reserved flags, Block size fields. Each must give the same error kind as liblzma. |
-| **Encoder byte identity** | Our compressed output is compared byte for byte with C liblzma 5.8.4: single-threaded (presets 0-9 and extreme, every match finder, mode, `nice_len`, depth, lc/lp/pb, dictionaries from 4 KiB to 64 MiB, every check and filter chain, Block sizes, flushes, `.lzma`, and 150 random option sets) and multithreaded (1-20 threads, Block sizes from 1 byte, flushes and barriers), plus positions past 4 GiB. It is also compared with the `xz` CLI (`-T1`, `-T4`, `-T0`) on the interop corpus. All output must decode with both decoders. |
+| **Encoder byte identity** | Our compressed output is compared byte for byte with C liblzma 5.8.4 (the version `liblzma-sys` bundles; 5.8.5 changed the output only where 5.8.4 wrote invalid LZMA2, and the encode benchmark checks it against 5.8.5 too): single-threaded (presets 0-9 and extreme, every match finder, mode, `nice_len`, depth, lc/lp/pb, dictionaries from 4 KiB to 64 MiB, every check and filter chain, Block sizes, flushes, `.lzma`, and 150 random option sets) and multithreaded (1-20 threads, Block sizes from 1 byte, flushes and barriers), plus positions past 4 GiB. It is also compared with the `xz` CLI (`-T1`, `-T4`, `-T0`) on the interop corpus. All output must decode with both decoders. |
 | **Fuzzing (CI)** | cargo-fuzz with libFuzzer: streaming vs one-shot consistency for `.xz` and `.lzma`, a differential target against C liblzma, and an encoder round-trip and byte-identity target. Runs 3 minutes per target on every push and PR, and 30 minutes nightly, with a persistent corpus seeded from xz's test files. |
 | **Mutation testing** | [cargo-mutants](https://mutants.rs) over the validation code (`xz/`, `lzip.rs`, `seek.rs`, `filter/`, `alone.rs`, LZMA2). Every surviving mutant becomes a test or is documented as equivalent ([#22](https://github.com/zcsizmadia/xz-native/issues/22)). |
 | **SIMD and assembly paths** | Each CRC/SHA kernel is compared with the portable code for every length 0-2100 at several alignments, and CI fails if a runner's SIMD paths aren't detected (`XZ_NATIVE_REQUIRE_SIMD`), so the comparison can't silently become generic against generic. The whole suite also runs with `--features portable`, which disables all SIMD and assembly and checks the decoder's hot-path reads, so no `unsafe` code runs. Hot-path `unsafe` has debug assertions that the CI-profile tests and the fuzzers run with. |
@@ -292,8 +292,8 @@ The OpenSSF Scorecard and CodeQL watch the workflows themselves: actions are pin
 ## Versioning
 
 The crate follows SemVer for its own API, and the build metadata names the
-xz release whose behavior and encoder output it matches: `1.1.0+xz.5.8.4` is
-release 1.1.0, compatible with xz 5.8.4. Depend on it as
+xz release whose behavior and encoder output it matches: `1.2.0+xz.5.8.5` is
+release 1.2.0, compatible with xz 5.8.5. Depend on it as
 `xz-native = "1"`; Cargo ignores the metadata. A major release (2.0) may
 break code, a minor release (1.1) adds API or follows a new xz release,
 and a patch release (1.0.1) fixes bugs. Git tags are `vX.Y.Z`.
@@ -342,7 +342,7 @@ cargo bench -p xz-bench                     # vs lzma-rust2 and C liblzma
 cargo +nightly fuzz run diff_liblzma        # in fuzz/
 ```
 
-`third_party/xz` is the xz 5.8.4 source, used as the reference for porting and
+`third_party/xz` is the xz 5.8.5 source, used as the reference for porting and
 for its test files. It is never compiled into this crate. C liblzma is used
 only by the benchmark and fuzz crates, as a speed and behavior reference.
 

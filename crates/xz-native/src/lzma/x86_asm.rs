@@ -1,5 +1,5 @@
 //! x86-64 inline assembly for the range decoder's bit trees, ported from
-//! liblzma 5.8.4 `range_decoder.h` (`LZMA_RANGE_DECODER_CONFIG` 0x1F0).
+//! liblzma 5.8.5 `range_decoder.h` (`LZMA_RANGE_DECODER_CONFIG` 0x1F0).
 //!
 //! Each step decodes one bit branchlessly with CMOV, and loads both possible
 //! next probabilities before the current bit is known. The two probability

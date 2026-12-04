@@ -3,7 +3,7 @@ use core::fmt;
 /// Errors returned by the decoders and encoders.
 ///
 /// The variants mirror the `lzma_ret` error codes of liblzma so that behavior
-/// can be compared one-to-one with xz 5.8.4: which variant a failure gives
+/// can be compared one-to-one with xz 5.8.5: which variant a failure gives
 /// follows liblzma's return code for the same input and calls. The
 /// `Display` text is for people and may change between releases.
 ///
