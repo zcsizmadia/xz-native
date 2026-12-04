@@ -49,6 +49,15 @@ fn readers_and_writers() {
     check::<BlockDetails>();
 }
 
+/// `XzSeekableReader` was `UnwindSafe` and `RefUnwindSafe` before it had
+/// worker threads (1.2.0), so it stays so.
+#[test]
+fn seekable_reader_is_unwind_safe() {
+    use std::panic::{RefUnwindSafe, UnwindSafe};
+    fn check_unwind<T: UnwindSafe + RefUnwindSafe>() {}
+    check_unwind::<xz_native::XzSeekableReader<Cursor<Vec<u8>>>>();
+}
+
 #[test]
 fn compat() {
     use xz_native::compat::{bufread, read, write};

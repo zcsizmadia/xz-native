@@ -102,24 +102,24 @@ pub(crate) fn receive<T>(rx: &Receiver<T>, notify: &Notify, waker: Option<&Waker
 }
 
 /// A Block for a worker: its data after the header, through the check.
-struct Job {
-    id: u64,
-    hdr: BlockHeader,
-    check: Check,
-    input: Vec<u8>,
+pub(crate) struct Job {
+    pub(crate) id: u64,
+    pub(crate) hdr: BlockHeader,
+    pub(crate) check: Check,
+    pub(crate) input: Vec<u8>,
     /// Reused output buffer.
-    out: Vec<u8>,
+    pub(crate) out: Vec<u8>,
     /// The input ends inside the Block.
-    cut: bool,
+    pub(crate) cut: bool,
 }
 
-struct Done {
-    id: u64,
-    input: Vec<u8>,
+pub(crate) struct Done {
+    pub(crate) id: u64,
+    pub(crate) input: Vec<u8>,
     /// The Block, or the data decoded before `error`.
-    out: Vec<u8>,
-    error: Option<Error>,
-    panic: Option<Box<dyn Any + Send>>,
+    pub(crate) out: Vec<u8>,
+    pub(crate) error: Option<Error>,
+    pub(crate) panic: Option<Box<dyn Any + Send>>,
 }
 
 /// Decodes a Block with the streaming decoder into `out`, which keeps the
@@ -219,20 +219,22 @@ fn worker(
     done: &Sender<Done>,
     notify: &Notify,
     stop: &AtomicU64,
+    skip_below: &AtomicU64,
+    stop_on_error: bool,
     opts: DecoderOptions,
 ) {
     loop {
         let Ok(rx) = jobs.lock() else { return };
         let Ok(mut job) = rx.recv() else { return };
         drop(rx);
-        if job.id >= stop.load(Ordering::Relaxed) {
+        if job.id >= stop.load(Ordering::Relaxed) || job.id < skip_below.load(Ordering::Relaxed) {
             continue;
         }
         let (error, panic) = match catch_unwind(AssertUnwindSafe(|| decode_job(&mut job, &opts))) {
             Ok(e) => (e, None),
             Err(p) => (None, Some(p)),
         };
-        if error.is_some() {
+        if error.is_some() && stop_on_error {
             // The Blocks after this one won't be needed.
             stop.fetch_min(job.id + 1, Ordering::Relaxed);
         }
@@ -252,20 +254,30 @@ fn worker(
 
 /// Worker threads, started as Blocks arrive. Dropping it skips the queued
 /// Blocks and joins the threads.
-struct Pool {
+pub(crate) struct Pool {
     jobs: Option<Sender<Job>>,
     jobs_rx: Arc<Mutex<Receiver<Job>>>,
     done_tx: Sender<Done>,
-    done: Mutex<Receiver<Done>>,
+    pub(crate) done: Mutex<Receiver<Done>>,
     notify: Arc<Notify>,
     /// Jobs with this id or higher are skipped.
     stop: Arc<AtomicU64>,
+    /// Jobs with an id below this are skipped.
+    pub(crate) skip_below: Arc<AtomicU64>,
+    /// A failed Block stops the Blocks after it (`stop`).
+    stop_on_error: bool,
     opts: DecoderOptions,
-    handles: Vec<JoinHandle<()>>,
+    pub(crate) handles: Vec<JoinHandle<()>>,
 }
 
 impl Pool {
-    fn new(opts: DecoderOptions) -> Self {
+    pub(crate) fn new(opts: DecoderOptions) -> Self {
+        Self::with_stop(opts, true)
+    }
+
+    /// A pool whose workers go on after a failed Block unless
+    /// `stop_on_error`.
+    pub(crate) fn with_stop(opts: DecoderOptions, stop_on_error: bool) -> Self {
         let (jobs, jobs_rx) = channel();
         let (done_tx, done) = channel();
         Self {
@@ -275,23 +287,36 @@ impl Pool {
             done: Mutex::new(done),
             notify: Arc::default(),
             stop: Arc::new(AtomicU64::new(u64::MAX)),
+            skip_below: Arc::new(AtomicU64::new(0)),
+            stop_on_error,
             opts,
             handles: Vec::new(),
         }
     }
 
     /// Starts a worker; false if the OS refuses a new thread.
-    fn spawn(&mut self) -> bool {
-        let (jobs, done, notify, stop) = (
+    pub(crate) fn spawn(&mut self) -> bool {
+        let (jobs, done, notify, stop, skip_below) = (
             self.jobs_rx.clone(),
             self.done_tx.clone(),
             self.notify.clone(),
             self.stop.clone(),
+            self.skip_below.clone(),
         );
-        let opts = self.opts;
+        let (opts, stop_on_error) = (self.opts, self.stop_on_error);
         let spawned = std::thread::Builder::new()
             .name("xz-native-decoder".into())
-            .spawn(move || worker(&jobs, &done, &notify, &stop, opts));
+            .spawn(move || {
+                worker(
+                    &jobs,
+                    &done,
+                    &notify,
+                    &stop,
+                    &skip_below,
+                    stop_on_error,
+                    opts,
+                )
+            });
         match spawned {
             Ok(handle) => {
                 self.handles.push(handle);
@@ -299,6 +324,12 @@ impl Pool {
             }
             Err(_) => false,
         }
+    }
+
+    /// Queues a Block for the workers.
+    pub(crate) fn send(&self, job: Job) {
+        // The workers hold the receiver until the pool is dropped.
+        let _ = self.jobs.as_ref().unwrap().send(job);
     }
 }
 
@@ -1102,5 +1133,68 @@ impl MtDecoder {
             }
         }
         Ok(written)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::filter::Filter;
+    use alloc::vec;
+
+    /// A Block that fails: no data.
+    fn failing_job(id: u64) -> Job {
+        Job {
+            id,
+            hdr: BlockHeader {
+                header_size: 12,
+                compressed_size: None,
+                uncompressed_size: None,
+                filters: vec![Filter::Lzma2 { dict_size: 4096 }],
+            },
+            check: Check::None,
+            input: Vec::new(),
+            out: Vec::new(),
+            cut: false,
+        }
+    }
+
+    /// Runs one worker over jobs 0-4 until the queue is empty; the ids of
+    /// the Blocks it decoded.
+    fn decoded(skip_below: u64, stop_on_error: bool) -> Vec<u64> {
+        let (jobs, jobs_rx) = channel();
+        let (done, done_rx) = channel();
+        for id in 0..5 {
+            jobs.send(failing_job(id)).unwrap();
+        }
+        drop(jobs);
+        worker(
+            &Mutex::new(jobs_rx),
+            &done,
+            &Notify::default(),
+            &AtomicU64::new(u64::MAX),
+            &AtomicU64::new(skip_below),
+            stop_on_error,
+            DecoderOptions::default(),
+        );
+        drop(done);
+        done_rx
+            .iter()
+            .map(|d| {
+                assert!(d.error.is_some() && d.panic.is_none());
+                d.id
+            })
+            .collect()
+    }
+
+    /// Jobs below `skip_below` are skipped (the seekable reader's queue
+    /// after a seek), and a failed Block stops the ones after it only with
+    /// `stop_on_error` (the streaming decoder).
+    #[test]
+    fn worker_skips_and_stops() {
+        assert_eq!(decoded(0, false), [0, 1, 2, 3, 4]);
+        assert_eq!(decoded(2, false), [2, 3, 4]);
+        assert_eq!(decoded(0, true), [0]);
+        assert_eq!(decoded(2, true), [2]);
     }
 }

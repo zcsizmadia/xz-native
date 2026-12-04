@@ -23,6 +23,13 @@ const STEP: usize = 256 << 10;
 /// on claimed (not yet verified) sizes.
 const MAX_RATIO: usize = 8192;
 
+/// Whether an Index record's sizes are plausible enough to allocate the
+/// Block's output up front: at most [`MAX_RATIO`] times its Unpadded Size.
+#[cfg(feature = "std")]
+pub(crate) fn plausible_block(unpadded_size: u64, uncompressed_size: u64) -> bool {
+    uncompressed_size <= unpadded_size.saturating_mul(MAX_RATIO as u64)
+}
+
 fn take<'a>(input: &'a [u8], pos: &mut usize, n: usize) -> Result<&'a [u8]> {
     let s = input
         .get(*pos..pos.checked_add(n).ok_or(Error::Data)?)
@@ -379,10 +386,9 @@ pub(crate) fn decompress_threads_into(
     // The sizes come from the Index, before any Block is verified. Leave
     // implausible ones to the single-threaded decoder, which allocates as
     // it decodes, and so does an allocation that fails.
-    let max_ratio = MAX_RATIO as u64;
-    if blocks
+    if !blocks
         .iter()
-        .any(|b| b.uncompressed_size > b.unpadded_size.saturating_mul(max_ratio))
+        .all(|b| plausible_block(b.unpadded_size, b.uncompressed_size))
     {
         return decompress_into(input, opts, out);
     }
@@ -468,4 +474,18 @@ pub(crate) fn decompress_threads_into(
     }
     drop(slots);
     Ok(())
+}
+
+#[cfg(all(test, feature = "std"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plausible_block_ratio() {
+        assert!(plausible_block(10, 10 * 8192));
+        assert!(!plausible_block(10, 10 * 8192 + 1));
+        assert!(plausible_block(10, 0));
+        assert!(plausible_block(u64::MAX, u64::MAX));
+        assert!(!plausible_block(0, 1));
+    }
 }

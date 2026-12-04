@@ -9,6 +9,25 @@ Stability section. Before 1.0, a minor version could change the API.
 
 ## [Unreleased]
 
+### Added
+
+- `XzSeekableReader` uses `DecoderOptions::threads`: reading in order
+  decodes the next Blocks on worker threads, up to `2 * threads` ahead
+  within `memlimit_threading`, also when their Block Headers don't store
+  their sizes (single-threaded `xz --block-size`), which the streaming
+  readers can't decode in parallel. Output and errors are the same as
+  without threads. 64 MiB of text in 1 MiB Blocks, read through a 1 MiB
+  buffer, reads at 2.2 GB/s on 32 threads of the EPYC 7543 (19.6x one
+  thread; one-shot decoding gets 2.3-2.7 GB/s), 6.1x faster on 8 threads
+  of an i7-12800H (#96).
+- `profile_decode` (xz-bench): `seekable` mode, `XZ_PROBE_UNSIZED` and
+  `XZ_PROBE_SINK`.
+
+### Changed
+
+- `XzSeekableReader::with_options` rejects more than 16384 threads with
+  `Error::Options`, like the other decoders (it used to ignore `threads`).
+
 ## [1.2.0+xz.5.8.5]
 
 Compatible with xz/liblzma 5.8.5 (released 2026-12-03, #205). Ports its
