@@ -25,6 +25,7 @@ const MAX_RATIO: usize = 8192;
 
 /// Whether an Index record's sizes are plausible enough to allocate the
 /// Block's output up front: at most [`MAX_RATIO`] times its Unpadded Size.
+#[cfg(feature = "std")]
 pub(crate) fn plausible_block(unpadded_size: u64, uncompressed_size: u64) -> bool {
     uncompressed_size <= unpadded_size.saturating_mul(MAX_RATIO as u64)
 }
@@ -475,7 +476,7 @@ pub(crate) fn decompress_threads_into(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "std"))]
 mod tests {
     use super::*;
 
