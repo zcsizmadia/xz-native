@@ -934,3 +934,53 @@ pub(crate) fn parse_slice(input: &[u8], opts: &DecoderOptions) -> crate::Result<
                 .unwrap_or(Error::Data)
         })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::format;
+
+    fn ahead(budget: u64) -> Ahead {
+        Ahead::new(&DecoderOptions::default().memlimit_threading(budget), 2)
+    }
+
+    /// Buffers are kept for reuse while they and the queued Blocks fit the
+    /// budget, and come back empty with their capacity. (Reuse doesn't
+    /// change any output, only the memory the read-ahead holds.)
+    #[test]
+    fn buffers_are_reused_within_the_budget() {
+        let mut a = ahead(100);
+        a.used = 30;
+        a.recycle(Vec::new());
+        assert!(a.spare.is_empty(), "nothing to keep");
+        a.recycle(Vec::with_capacity(40));
+        assert_eq!((a.spare.len(), a.spare_bytes), (1, 40));
+        a.recycle(Vec::with_capacity(31));
+        assert_eq!((a.spare.len(), a.spare_bytes), (1, 40), "over the budget");
+        a.recycle(Vec::with_capacity(30));
+        assert_eq!(
+            (a.spare.len(), a.spare_bytes),
+            (2, 70),
+            "exactly the budget"
+        );
+
+        let mut v = a.buffer();
+        assert_eq!((v.len(), v.capacity(), a.spare_bytes), (0, 30, 40));
+        v.extend_from_slice(b"data");
+        a.recycle(v);
+        let v = a.buffer();
+        assert_eq!((v.len(), v.capacity(), a.spare_bytes), (0, 30, 40));
+        let v = a.buffer();
+        assert_eq!((v.len(), v.capacity(), a.spare_bytes), (0, 40, 0));
+        // None left: a new one.
+        assert_eq!(a.buffer().capacity(), 0);
+    }
+
+    #[test]
+    fn ahead_debug() {
+        assert_eq!(
+            format!("{:?}", ahead(100)),
+            "Ahead { threads: 2, queued: 0, next: 0, .. }"
+        );
+    }
+}
