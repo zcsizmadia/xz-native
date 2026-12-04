@@ -335,22 +335,23 @@ pub(super) unsafe fn direct_bits(
         let mut in_pos = *pos;
         let mut dest: u32 = 0;
         let mut count = count;
+        // As liblzma 5.8.5's `rc_direct()`: after `sub`, the carry is set
+        // when code < range (bit 0); `cmovs` keeps the flags, so
+        // `sbb $-1` adds 1 - CF, the decoded bit.
         asm!(
             "2:\n",
             "add {dest:e}, {dest:e}\n",
-            "lea 1({dest:r}), {t1:e}\n",
             normalize!(),
             "shr $1, {range:e}\n",
             "mov {code:e}, {t0:e}\n",
             "sub {range:e}, {code:e}\n",
-            "cmovns {t1:e}, {dest:e}\n",
             "cmovs {t0:e}, {code:e}\n",
+            "sbb $-1, {dest:e}\n",
             "dec {count:e}\n",
             "jnz 2b\n",
             range = inout(reg) *range,
             code = inout(reg) *code,
             t0 = out(reg) _,
-            t1 = out(reg) _,
             dest = inout(reg) dest,
             count = inout(reg) count,
             in_buf = in(reg) input.as_ptr(),
