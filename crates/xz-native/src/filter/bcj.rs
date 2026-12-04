@@ -753,15 +753,18 @@ mod tests {
     /// GHSA-6237-3fq8-r2hg: liblzma <= 5.8.4 measured the distance to the
     /// previous candidate in 32 bits, so in one buffer over 4 GiB a
     /// candidate 2^32 + 2 bytes after a skipped one was treated as 2
-    /// bytes after it. The result must be the same as in pieces.
+    /// bytes after it, with a protected byte that shouldn't be there. If
+    /// that byte was 0x00 or 0xFF, its retry loop never ended (the hang in
+    /// the advisory). The result must be the same as in pieces.
     #[test]
     #[ignore = "allocates 4 GiB; run with --ignored on a large machine"]
     fn x86_buffer_over_4_gib() {
         // A skipped candidate (its last byte isn't 00/FF), then a
         // convertible one 2^32 + 2 bytes later; the rest is NOPs. One
-        // buffer, set up again for each run.
+        // buffer, set up again for each run. The byte the 5.8.4 code
+        // wrongly protects (FE) isn't 00/FF, so that code ends too.
         const SKIPPED: [u8; 5] = [0xE8, 0x11, 0x22, 0x33, 0x44];
-        const CALL: [u8; 5] = [0xE8, 0x10, 0x00, 0x00, 0x00];
+        const CALL: [u8; 5] = [0xE8, 0xF9, 0xFE, 0x30, 0x00];
         let c = (1usize << 32) + 2;
         let mut data = alloc::vec![0x90u8; c + 64];
         let reset = |data: &mut Vec<u8>| {
@@ -772,8 +775,9 @@ mod tests {
         reset(&mut data);
         let n = BcjKind::X86.encode(0, &mut data);
         let one: [u8; 5] = data[c..c + 5].try_into().unwrap();
-        // pc = c + 5 truncated to 32 bits, and no protected byte.
-        assert_eq!(one, [0xE8, 0x17, 0x00, 0x00, 0x00]);
+        // 0x0030_FEF9 + pc (c + 5 truncated to 32 bits: 7), no protected
+        // byte.
+        assert_eq!(one, [0xE8, 0x00, 0xFF, 0x30, 0x00]);
 
         reset(&mut data);
         let mut bcj = Bcj::new(BcjKind::X86, true);
@@ -781,9 +785,10 @@ mod tests {
         assert_eq!(n, m);
         assert_eq!(data[c..c + 5], one);
 
-        // The 5.8.4 code gives a different result in one buffer.
+        // The 5.8.4 code protects the FE, sees it become FF and changes
+        // the low bytes: a different result than in pieces.
         reset(&mut data);
         OldX86::new(true).code(0, &mut data);
-        assert_ne!(data[c..c + 5], one);
+        assert_eq!(data[c..c + 5], [0xE8, 0x06, 0x01, 0x30, 0x00]);
     }
 }

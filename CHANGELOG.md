@@ -17,6 +17,16 @@ Stability section. Before 1.0, a minor version could change the API.
   (GHSA-vhhh-g38j-pr8q): such a run becomes two uncompressed chunks, and
   the window keeps 64 KiB plus the read-ahead of history. No input is known
   to trigger it; other output is unchanged (#205).
+- x86 BCJ filter: in one buffer over 4 GiB (`BcjKind::X86.encode` and
+  `decode`), a candidate 2^32 + n bytes after a skipped one was handled as
+  if it were n bytes after it, which converted it differently than the
+  same data in pieces, or never returned. Ported the revised filter of
+  liblzma 5.8.5 (GHSA-6237-3fq8-r2hg); output for smaller buffers is
+  unchanged (#205).
+
+### Changed
+- The x86 BCJ filter is about 20% faster (it checks five bytes per step
+  when looking for E8/E9, as liblzma 5.8.5 does).
 
 ## [1.1.0+xz.5.8.4]
 
