@@ -204,6 +204,28 @@ fn memlimit_raise_and_resume() {
         assert_eq!(r.memusage(), needed[0], "threads {threads}");
     }
 
+    // Threaded: raising the limit to exactly the reported figure continues
+    // (liblzma <= 5.8.4 reported too little here, tukaani-project/xz@5b4fff9e).
+    // Blocks with sizes in their headers, so the workers decode them.
+    let mt = |preset| {
+        let mut o = EncoderOptions::preset(preset).unwrap();
+        o.threads = 2;
+        o.block_size = 100_000;
+        xz_native::compress_with_options(&data, &o).unwrap()
+    };
+    let mut xz_mt = mt(1);
+    xz_mt.extend_from_slice(&mt(6));
+    let mut dec = XzDecoder::with_options(DecoderOptions::new().memlimit(1 << 16).threads(2));
+    let (out, needed_mt) = decode_raising(
+        &mut dec,
+        &xz_mt,
+        |d, i, o| d.decode(i, o, true),
+        XzDecoder::memusage,
+        XzDecoder::set_memlimit,
+    );
+    assert!(out[..data.len()] == data[..] && out[data.len()..] == data[..]);
+    assert_eq!(needed_mt, needed);
+
     let lzma = xz_native::compress_lzma(&data, 1).unwrap();
     let mut dec = LzmaDecoder::with_options(DecoderOptions::new().memlimit(1 << 16));
     let (out, needed) = decode_raising(
