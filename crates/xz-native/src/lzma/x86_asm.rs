@@ -337,8 +337,11 @@ pub(super) unsafe fn direct_bits(
         let mut count = count;
         // As liblzma 5.8.5's `rc_direct()`: after `sub`, the carry is set
         // when code < range (bit 0); `cmovs` keeps the flags, so
-        // `sbb $-1` adds 1 - CF, the decoded bit.
+        // `sbb $-1` adds 1 - CF, the decoded bit. The loop starts on a
+        // 16-byte boundary, as GCC aligns liblzma's: 1-2% faster decoding
+        // of text on the EPYC 7543 (#183).
         asm!(
+            ".p2align 4\n",
             "2:\n",
             "add {dest:e}, {dest:e}\n",
             normalize!(),

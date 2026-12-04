@@ -9,6 +9,13 @@ Stability section. Before 1.0, a minor version could change the API.
 
 ## [Unreleased]
 
+### Changed
+
+- x86-64 decoder: the direct-bits loop of long distances starts on a
+  16-byte boundary, as GCC aligns liblzma's. Single-threaded decoding of
+  text is 1.3-1.9% faster on the EPYC 7543 (now 0.99-1.00x of C liblzma
+  5.8.4's tuned build) and binary 0.8-1.2% (#183).
+
 ## [1.2.0+xz.5.8.5]
 
 Compatible with xz/liblzma 5.8.5 (released 2026-12-03, #205). Ports its
