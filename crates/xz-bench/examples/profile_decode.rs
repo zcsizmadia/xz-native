@@ -15,6 +15,7 @@
 //! `xz --block-size` does (compressed by xz-native, one thread).
 //! `XZ_PROBE_DUMP=file` writes the compressed input and exits;
 //! `XZ_PROBE_LOAD=file` decodes that file instead (no compression first).
+//! `XZ_PROBE_SINK=1` makes `seekable` read through a reused 1 MiB buffer.
 
 use std::io::Read;
 
@@ -75,10 +76,12 @@ fn main() {
         return;
     }
     let threads = threads.unwrap_or(1);
+    let sink = std::env::var_os("XZ_PROBE_SINK").is_some();
 
     let start = std::time::Instant::now();
     for _ in 0..iters {
-        let mut out = Vec::with_capacity(data.len());
+        let mut out = Vec::with_capacity(if sink { 0 } else { data.len() });
+        let mut decoded = 0;
         match which {
             "liblzma" if threads != 1 => {
                 let threads = match threads {
@@ -118,10 +121,26 @@ fn main() {
             }
             "seekable" => {
                 let opts = xz_native::DecoderOptions::default().threads(threads as usize);
-                xz_native::XzSeekableReader::with_options(std::io::Cursor::new(&packed[..]), opts)
-                    .unwrap()
-                    .read_to_end(&mut out)
-                    .unwrap();
+                let mut r = xz_native::XzSeekableReader::with_options(
+                    std::io::Cursor::new(&packed[..]),
+                    opts,
+                )
+                .unwrap();
+                if sink {
+                    // Through a reused 1 MiB buffer, as when writing to a
+                    // file, instead of into one large fresh buffer.
+                    let mut buf = vec![0u8; 1 << 20];
+                    let mut n = 0;
+                    loop {
+                        match r.read(&mut buf).unwrap() {
+                            0 => break,
+                            k => n += k,
+                        }
+                    }
+                    decoded = n;
+                } else {
+                    r.read_to_end(&mut out).unwrap();
+                }
             }
             "reader" => {
                 let opts = xz_native::DecoderOptions::default().threads(threads as usize);
@@ -134,7 +153,7 @@ fn main() {
                 out = xz_native::decompress_with_options(&packed, opts).unwrap();
             }
         }
-        assert_eq!(out.len(), data.len());
+        assert_eq!(decoded.max(out.len()), data.len());
     }
     let secs = start.elapsed().as_secs_f64();
     println!(

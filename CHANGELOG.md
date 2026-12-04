@@ -16,9 +16,12 @@ Stability section. Before 1.0, a minor version could change the API.
   within `memlimit_threading`, also when their Block Headers don't store
   their sizes (single-threaded `xz --block-size`), which the streaming
   readers can't decode in parallel. Output and errors are the same as
-  without threads. 64 MiB of text in 1 MiB Blocks reads 6.1x faster on 8
-  threads on an i7-12800H (#96).
-- `profile_decode` (xz-bench): `seekable` mode and `XZ_PROBE_UNSIZED`.
+  without threads. 64 MiB of text in 1 MiB Blocks, read through a 1 MiB
+  buffer, reads at 2.2 GB/s on 32 threads of the EPYC 7543 (19.6x one
+  thread; one-shot decoding gets 2.3-2.7 GB/s), 6.1x faster on 8 threads
+  of an i7-12800H (#96).
+- `profile_decode` (xz-bench): `seekable` mode, `XZ_PROBE_UNSIZED` and
+  `XZ_PROBE_SINK`.
 
 ### Changed
 

@@ -20,7 +20,7 @@ use alloc::vec::Vec;
 use core::fmt;
 use core::sync::atomic::Ordering;
 use std::io::{self, Read, Seek, SeekFrom};
-use std::panic::resume_unwind;
+use std::panic::{AssertUnwindSafe, resume_unwind};
 
 /// Input buffer size for the Index and Block data.
 const BUF_SIZE: usize = 64 << 10;
@@ -419,7 +419,12 @@ pub struct XzSeekableReader<R> {
     /// Worker threads (from [`DecoderOptions::threads`]); read-ahead only
     /// with two or more.
     threads: usize,
-    ahead: Option<Box<Ahead>>,
+    /// The pool's channels and thread handles aren't `UnwindSafe`, which
+    /// the reader was before it had threads. The read-ahead state is
+    /// consistent at every point a panic can leave it (a worker's panic
+    /// resets the queue before it is resumed), so the reader stays usable,
+    /// like its other fields.
+    ahead: Option<AssertUnwindSafe<Box<Ahead>>>,
     /// A Block decoded by a worker, being read: its index and data.
     served: Option<(usize, Vec<u8>)>,
 }
@@ -870,9 +875,9 @@ impl<R: Read + Seek> XzSeekableReader<R> {
     /// Block `i` decoded by a worker, with the Blocks after it given to the
     /// workers. `None` if it has to be decoded on this thread.
     fn read_ahead(&mut self, i: usize) -> Option<Vec<u8>> {
-        let a = self
-            .ahead
-            .get_or_insert_with(|| Box::new(Ahead::new(&self.opts, self.threads)));
+        let a = self.ahead.get_or_insert_with(|| {
+            AssertUnwindSafe(Box::new(Ahead::new(&self.opts, self.threads)))
+        });
         if a.queue.front().is_none_or(|p| p.block != i) {
             a.reset(i);
         }
