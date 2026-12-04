@@ -180,9 +180,10 @@ fn lzma_known_size_with_eopm_split() {
     assert_eq!(decode_lzma_split(&data, &every), Ok(want));
 }
 
-/// `bad-1-powerpc-1.xz` from xz after 5.8.4 (tukaani-project/xz b355a311):
+/// `bad-1-powerpc-1.xz` (new in xz 5.8.5, tukaani-project/xz b355a311):
 /// the PowerPC filter's start offset (21) isn't a multiple of 4. xz 5.8.4
-/// rejects it as unsupported options.
+/// rejects it as unsupported options. The bytes are also here, so the test
+/// runs without the submodule; with it, they must match the file.
 #[test]
 fn bad_powerpc_start_offset() {
     const FILE: [u8; 60] = [
@@ -191,6 +192,9 @@ fn bad_powerpc_start_offset() {
         0x03, 0x48, 0x55, 0x55, 0x15, 0x00, 0x12, 0xda, 0x58, 0xa5, 0x00, 0x01, 0x1c, 0x04, 0x6f,
         0x2c, 0x9c, 0xc1, 0x90, 0x42, 0x99, 0x0d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x01, 0x59, 0x5a,
     ];
+    if let Ok(file) = fs::read(files_dir().join("bad-1-powerpc-1.xz")) {
+        assert_eq!(file, FILE);
+    }
     assert_eq!(decompress(&FILE), Err(Error::Options));
     // The push decoder returns the progress (the Stream Header) first and
     // the error from the next call, which then repeats it.
