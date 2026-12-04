@@ -1,5 +1,5 @@
 //! Pure Rust XZ/LZMA compression and decompression, compatible with
-//! xz/liblzma 5.8.4: the same file formats, the same strictness on bad input,
+//! xz/liblzma 5.8.5: the same file formats, the same strictness on bad input,
 //! and encoder output byte-identical to liblzma for the same options.
 //!
 //! # Which API
@@ -175,10 +175,10 @@ pub use xz::stream::{DecoderOptions, Status, UnsupportedCheck, XzDecoder};
 
 /// The xz/liblzma release this crate matches, as liblzma's
 /// `LZMA_VERSION_STRING` (the crate version carries it as build metadata,
-/// `+xz.5.8.4`).
-pub const XZ_VERSION: &str = "5.8.4";
+/// `+xz.5.8.5`).
+pub const XZ_VERSION: &str = "5.8.5";
 
 /// [`XZ_VERSION`] as liblzma's `LZMA_VERSION` number
 /// (`major * 10000000 + minor * 10000 + patch * 10 + stability`, 2 for
 /// stable), as `xz --robot --version` and `.xz` tools print it.
-pub const XZ_VERSION_NUMBER: u32 = 50_080_042;
+pub const XZ_VERSION_NUMBER: u32 = 50_080_052;

@@ -297,18 +297,29 @@ fn filter_flags() {
 /// have them), on code-like data at several offsets, and the version.
 #[test]
 fn one_shot_bcj_and_version() {
-    assert_eq!(xz_native::XZ_VERSION_NUMBER, unsafe {
-        sys::lzma_version_number()
-    });
-    assert_eq!(
-        format!(
-            "{}.{}.{}",
-            sys::LZMA_VERSION_MAJOR,
-            sys::LZMA_VERSION_MINOR,
-            sys::LZMA_VERSION_PATCH
-        ),
-        xz_native::XZ_VERSION
+    // The version matches the reference source (third_party/xz). The C
+    // library comes from liblzma-sys, which can be behind it (5.8.4 while
+    // xz-native follows 5.8.5).
+    let header = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../third_party/xz/src/liblzma/api/lzma/version.h"),
     );
+    if let Ok(header) = header {
+        let field = |name: &str| -> u32 {
+            let line = header
+                .lines()
+                .find(|l| l.starts_with(&format!("#define LZMA_VERSION_{name} ")))
+                .unwrap();
+            line.rsplit(' ').next().unwrap().parse().unwrap()
+        };
+        let (major, minor, patch) = (field("MAJOR"), field("MINOR"), field("PATCH"));
+        assert_eq!(xz_native::XZ_VERSION, format!("{major}.{minor}.{patch}"));
+        assert_eq!(
+            xz_native::XZ_VERSION_NUMBER,
+            major * 10_000_000 + minor * 10_000 + patch * 10 + 2
+        );
+    }
+    assert!(xz_native::XZ_VERSION_NUMBER >= unsafe { sys::lzma_version_number() });
     let mut r = 0x1234_5678_9abc_def1u64;
     let data: Vec<u8> = (0..20_000)
         .map(|i| {

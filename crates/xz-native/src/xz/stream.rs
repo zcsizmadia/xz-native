@@ -21,7 +21,7 @@ pub enum Status {
 }
 
 /// What the .xz decoders do with a Stream whose check type this
-/// implementation can't verify ([`Check::Unsupported`]; xz 5.8.4 knows
+/// implementation can't verify ([`Check::Unsupported`]; xz 5.8.5 knows
 /// none it can't verify, but the format reserves IDs for future ones).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]

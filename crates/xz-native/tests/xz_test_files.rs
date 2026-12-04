@@ -1,4 +1,4 @@
-//! Runs the test files shipped with xz 5.8.4 (third_party/xz/tests/files).
+//! Runs the test files shipped with xz 5.8.5 (third_party/xz/tests/files).
 
 use std::fs;
 use std::path::PathBuf;
@@ -162,7 +162,7 @@ fn decode_lzma_split(data: &[u8], cuts: &[usize]) -> Result<Vec<u8>, Error> {
 }
 
 /// A known size with an end marker, the input split at every offset and
-/// fed a byte at a time. liblzma 5.8.4 fails this when an input ends inside
+/// fed a byte at a time. liblzma <= 5.8.4 failed this when an input ends inside
 /// the end marker (tukaani-project/xz#260); the end-marker state must
 /// survive between calls.
 #[test]

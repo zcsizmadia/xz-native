@@ -1,4 +1,4 @@
-//! The `xz-native` binary: output byte-identical to xz 5.8.4 for the same
+//! The `xz-native` binary: output byte-identical to xz 5.8.5 for the same
 //! options, interoperability, and xz's file handling and exit statuses.
 //! The comparisons need `xz` on the PATH; they are skipped without it
 //! unless `XZ_NATIVE_REQUIRE_XZ` is set.
