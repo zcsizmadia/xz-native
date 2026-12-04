@@ -108,7 +108,6 @@ pub(crate) struct Bcj {
     pub(crate) kind: BcjKind,
     pub(crate) encoder: bool,
     prev_mask: u32,
-    prev_pos: u32,
 }
 
 impl Bcj {
@@ -117,7 +116,6 @@ impl Bcj {
             kind,
             encoder,
             prev_mask: 0,
-            prev_pos: 0u32.wrapping_sub(5),
         }
     }
 
@@ -137,76 +135,104 @@ impl Bcj {
         }
     }
 
+    /// The x86 filter (`x86_code()` of liblzma 5.8.5). It converts the
+    /// 32-bit displacement of `CALL rel32` (`E8`) and `JMP rel32` (`E9`)
+    /// when its most significant byte is 0x00 or 0xFF. A candidate that
+    /// was skipped protects the byte that would have been its most
+    /// significant one; the low bits of `prev_mask` track which of the
+    /// previous three bytes were skipped candidates (see the comment at
+    /// the top of liblzma's `simple/x86.c`). Distances are counted in
+    /// `usize`, so a buffer over 4 GiB converts as if it came in pieces
+    /// (GHSA-6237-3fq8-r2hg in liblzma <= 5.8.4).
     fn x86(&mut self, now_pos: u32, buf: &mut [u8]) -> usize {
-        const MASK_TO_BIT_NUMBER: [u32; 5] = [0, 1, 2, 2, 3];
+        /// Whether the low byte of `b` is 0x00 or 0xFF.
         #[inline(always)]
-        fn test_ms_byte(b: u8) -> bool {
-            b == 0 || b == 0xFF
+        fn test_msbyte(b: u32) -> bool {
+            b.wrapping_add(1) & 0xFE == 0
         }
-        let size = buf.len();
-        if size < 5 {
+        #[inline(always)]
+        fn is_call_jmp(b: u8) -> bool {
+            b & 0xFE == 0xE8
+        }
+        if buf.len() <= 4 {
             return 0;
         }
+        // Each candidate reads four bytes after it.
+        let size = buf.len() - 4;
+        // The displacement is relative to the next instruction.
+        let now_pos = now_pos.wrapping_add(5);
         let mut prev_mask = self.prev_mask;
-        let mut prev_pos = self.prev_pos;
-        if now_pos.wrapping_sub(prev_pos) > 5 {
-            prev_pos = now_pos.wrapping_sub(5);
-        }
-        let limit = size - 5;
+        // `prev_mask` is correct for `buf[prev_pos]`.
+        let mut prev_pos = 0;
         let mut i = 0;
-        while i <= limit {
-            let b = buf[i];
-            if b != 0xE8 && b != 0xE9 {
-                i += 1;
-                continue;
-            }
-            let offset = now_pos.wrapping_add(i as u32).wrapping_sub(prev_pos);
-            prev_pos = now_pos.wrapping_add(i as u32);
-            if offset > 5 {
-                prev_mask = 0;
-            } else {
-                for _ in 0..offset {
-                    prev_mask &= 0x77;
-                    prev_mask <<= 1;
-                }
-            }
-            let b = buf[i + 4];
-            if test_ms_byte(b) && (prev_mask >> 1) <= 4 && (prev_mask >> 1) != 3 {
-                let mut src = u32::from_le_bytes([buf[i + 1], buf[i + 2], buf[i + 3], b]);
-                let mut dest;
-                loop {
-                    let pc = now_pos.wrapping_add(i as u32).wrapping_add(5);
-                    dest = if self.encoder {
-                        src.wrapping_add(pc)
-                    } else {
-                        src.wrapping_sub(pc)
-                    };
-                    if prev_mask == 0 {
-                        break;
-                    }
-                    let idx = MASK_TO_BIT_NUMBER[(prev_mask >> 1) as usize];
-                    let b = (dest >> (24 - idx * 8)) as u8;
-                    if !test_ms_byte(b) {
-                        break;
-                    }
-                    src = dest ^ ((1u32 << (32 - idx * 8)) - 1);
-                }
-                buf[i + 4] = !(((dest >> 24) & 1).wrapping_sub(1)) as u8;
-                buf[i + 3] = (dest >> 16) as u8;
-                buf[i + 2] = (dest >> 8) as u8;
-                buf[i + 1] = dest as u8;
+        while i < size {
+            // At least five bytes are available from `i`, so check five
+            // before comparing `i` with `size` again.
+            while !is_call_jmp(buf[i])
+                && !is_call_jmp(buf[i + 1])
+                && !is_call_jmp(buf[i + 2])
+                && !is_call_jmp(buf[i + 3])
+                && !is_call_jmp(buf[i + 4])
+            {
                 i += 5;
-                prev_mask = 0;
-            } else {
-                i += 1;
-                prev_mask |= 1;
-                if test_ms_byte(b) {
-                    prev_mask |= 0x10;
+                if i >= size {
+                    break;
                 }
+            }
+            if i >= size {
+                // The same return value as a byte-by-byte scan.
+                i = size;
+                break;
+            }
+            while !is_call_jmp(buf[i]) {
+                i += 1;
+            }
+            if i >= size {
+                i = size;
+                break;
+            }
+
+            let dist = i - prev_pos;
+            prev_mask = if dist > 3 { 0 } else { prev_mask >> dist };
+            prev_pos = i;
+
+            // Convert if the displacement is +/-16 MiB and no candidate
+            // was skipped in the previous three bytes, or exactly one was
+            // and the byte it protects isn't 0x00 or 0xFF.
+            if test_msbyte(u32::from(buf[i + 4]))
+                && (prev_mask == 0
+                    || (prev_mask <= 4
+                        && prev_mask != 3
+                        && !test_msbyte(u32::from(buf[i + 1 + (prev_mask >> 1) as usize]))))
+            {
+                let src = u32::from_le_bytes([buf[i + 1], buf[i + 2], buf[i + 3], buf[i + 4]]);
+                let mut pc = now_pos.wrapping_add(i as u32);
+                if !self.encoder {
+                    pc = pc.wrapping_neg();
+                }
+                let mut dest = src.wrapping_add(pc);
+                if prev_mask != 0 {
+                    // Keep the protected byte away from 0x00 and 0xFF.
+                    let j = (prev_mask & 6) << 2;
+                    if test_msbyte(dest >> j) {
+                        dest ^= (0x100u32 << j) - 1;
+                        dest = dest.wrapping_add(pc);
+                        debug_assert!(!test_msbyte(dest >> j));
+                    }
+                }
+                dest &= 0x01FF_FFFF;
+                dest |= (dest & 0x0100_0000).wrapping_neg();
+                buf[i + 1..i + 5].copy_from_slice(&dest.to_le_bytes());
+                i += 5;
+            } else {
+                // A skipped candidate: `buf[i + 4]` is protected.
+                prev_mask |= 1 << 3;
+                i += 1;
             }
         }
-        self.prev_mask = prev_mask;
-        self.prev_pos = prev_pos;
+        // Make `prev_mask` relative to the end of the converted bytes.
+        let dist = i - prev_pos;
+        self.prev_mask = if dist > 3 { 0 } else { prev_mask >> dist };
         i
     }
 }
@@ -558,5 +584,206 @@ mod tests {
             assert_eq!(m, n, "{kind:?}");
             assert_eq!(buf, data, "{kind:?}");
         }
+    }
+
+    /// The x86 filter of liblzma <= 5.8.4 (`prev_pos` as a 32-bit stream
+    /// position), kept as a reference for the 5.8.5 version.
+    struct OldX86 {
+        encoder: bool,
+        prev_mask: u32,
+        prev_pos: u32,
+    }
+
+    impl OldX86 {
+        fn new(encoder: bool) -> Self {
+            Self {
+                encoder,
+                prev_mask: 0,
+                prev_pos: 0u32.wrapping_sub(5),
+            }
+        }
+
+        fn code(&mut self, now_pos: u32, buf: &mut [u8]) -> usize {
+            const MASK_TO_BIT_NUMBER: [u32; 5] = [0, 1, 2, 2, 3];
+            fn test_ms_byte(b: u8) -> bool {
+                b == 0 || b == 0xFF
+            }
+            let size = buf.len();
+            if size < 5 {
+                return 0;
+            }
+            let mut prev_mask = self.prev_mask;
+            let mut prev_pos = self.prev_pos;
+            if now_pos.wrapping_sub(prev_pos) > 5 {
+                prev_pos = now_pos.wrapping_sub(5);
+            }
+            let limit = size - 5;
+            let mut i = 0;
+            while i <= limit {
+                let b = buf[i];
+                if b != 0xE8 && b != 0xE9 {
+                    i += 1;
+                    continue;
+                }
+                let offset = now_pos.wrapping_add(i as u32).wrapping_sub(prev_pos);
+                prev_pos = now_pos.wrapping_add(i as u32);
+                if offset > 5 {
+                    prev_mask = 0;
+                } else {
+                    for _ in 0..offset {
+                        prev_mask &= 0x77;
+                        prev_mask <<= 1;
+                    }
+                }
+                let b = buf[i + 4];
+                if test_ms_byte(b) && (prev_mask >> 1) <= 4 && (prev_mask >> 1) != 3 {
+                    let mut src = u32::from_le_bytes([buf[i + 1], buf[i + 2], buf[i + 3], b]);
+                    let mut dest;
+                    loop {
+                        let pc = now_pos.wrapping_add(i as u32).wrapping_add(5);
+                        dest = if self.encoder {
+                            src.wrapping_add(pc)
+                        } else {
+                            src.wrapping_sub(pc)
+                        };
+                        if prev_mask == 0 {
+                            break;
+                        }
+                        let idx = MASK_TO_BIT_NUMBER[(prev_mask >> 1) as usize];
+                        let b = (dest >> (24 - idx * 8)) as u8;
+                        if !test_ms_byte(b) {
+                            break;
+                        }
+                        src = dest ^ ((1u32 << (32 - idx * 8)) - 1);
+                    }
+                    buf[i + 4] = !(((dest >> 24) & 1).wrapping_sub(1)) as u8;
+                    buf[i + 3] = (dest >> 16) as u8;
+                    buf[i + 2] = (dest >> 8) as u8;
+                    buf[i + 1] = dest as u8;
+                    i += 5;
+                    prev_mask = 0;
+                } else {
+                    i += 1;
+                    prev_mask |= 1;
+                    if test_ms_byte(b) {
+                        prev_mask |= 0x10;
+                    }
+                }
+            }
+            self.prev_mask = prev_mask;
+            self.prev_pos = prev_pos;
+            i
+        }
+    }
+
+    /// Feeds `data` to `code` the way the filter chain does: windows of
+    /// at most `chunk` bytes, the unconverted tail again with the next
+    /// window. Returns the bytes converted.
+    fn chunked(
+        data: &mut [u8],
+        start: u32,
+        mut chunk: impl FnMut() -> usize,
+        mut code: impl FnMut(u32, &mut [u8]) -> usize,
+    ) -> usize {
+        let mut pos = 0;
+        loop {
+            let end = (pos + chunk()).min(data.len());
+            let n = code(start.wrapping_add(pos as u32), &mut data[pos..end]);
+            pos += n;
+            if end == data.len() && n == 0 {
+                return pos;
+            }
+        }
+    }
+
+    /// Bytes heavy in E8/E9, 00 and FF, so that skipped candidates and
+    /// protected bytes are common.
+    fn x86_like(n: usize, seed: u32) -> Vec<u8> {
+        let mut x = seed | 1;
+        (0..n)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                match x % 8 {
+                    0 | 1 => 0xE8,
+                    2 => 0xE9,
+                    3 => 0x00,
+                    4 => 0xFF,
+                    _ => (x >> 24) as u8,
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn x86_matches_liblzma_5_8_4() {
+        let n = if cfg!(miri) { 3_000 } else { 200_000 };
+        for seed in 1..if cfg!(miri) { 3 } else { 12 } {
+            let data = x86_like(n, seed);
+            for encoder in [true, false] {
+                let start = seed.wrapping_mul(0x0123_4567);
+                let mut want = data.clone();
+                let n_old = OldX86::new(encoder).code(start, &mut want);
+
+                let mut got = data.clone();
+                let n_new = Bcj::new(BcjKind::X86, encoder).code(start, &mut got);
+                assert_eq!(n_new, n_old, "{seed} {encoder}");
+                assert!(got == want, "{seed} {encoder}");
+
+                // In pieces of 1-40 bytes, with the state carried over.
+                let mut x = seed;
+                let mut next = || {
+                    x = x.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                    1 + (x >> 16) as usize % 40
+                };
+                let mut got = data.clone();
+                let mut bcj = Bcj::new(BcjKind::X86, encoder);
+                let m = chunked(&mut got, start, &mut next, |p, b| bcj.code(p, b));
+                let mut old = data.clone();
+                let mut o = OldX86::new(encoder);
+                let m_old = chunked(&mut old, start, &mut next, |p, b| o.code(p, b));
+                assert_eq!(m, m_old, "{seed} {encoder}");
+                assert!(got[..m] == want[..m], "{seed} {encoder}");
+                assert!(old[..m] == want[..m], "{seed} {encoder}");
+            }
+        }
+    }
+
+    /// GHSA-6237-3fq8-r2hg: liblzma <= 5.8.4 measured the distance to the
+    /// previous candidate in 32 bits, so in one buffer over 4 GiB a
+    /// candidate 2^32 + 2 bytes after a skipped one was treated as 2
+    /// bytes after it. The result must be the same as in pieces.
+    #[test]
+    #[ignore = "allocates 4 GiB; run with --ignored on a large machine"]
+    fn x86_buffer_over_4_gib() {
+        // A skipped candidate (its last byte isn't 00/FF), then a
+        // convertible one 2^32 + 2 bytes later; the rest is NOPs. One
+        // buffer, set up again for each run.
+        const SKIPPED: [u8; 5] = [0xE8, 0x11, 0x22, 0x33, 0x44];
+        const CALL: [u8; 5] = [0xE8, 0x10, 0x00, 0x00, 0x00];
+        let c = (1usize << 32) + 2;
+        let mut data = alloc::vec![0x90u8; c + 64];
+        let reset = |data: &mut Vec<u8>| {
+            data[..5].copy_from_slice(&SKIPPED);
+            data[c..c + 5].copy_from_slice(&CALL);
+        };
+
+        reset(&mut data);
+        let n = BcjKind::X86.encode(0, &mut data);
+        let one: [u8; 5] = data[c..c + 5].try_into().unwrap();
+        // pc = c + 5 truncated to 32 bits, and no protected byte.
+        assert_eq!(one, [0xE8, 0x17, 0x00, 0x00, 0x00]);
+
+        reset(&mut data);
+        let mut bcj = Bcj::new(BcjKind::X86, true);
+        let m = chunked(&mut data, 0, || 1 << 20, |p, b| bcj.code(p, b));
+        assert_eq!(n, m);
+        assert_eq!(data[c..c + 5], one);
+
+        // The 5.8.4 code gives a different result in one buffer.
+        reset(&mut data);
+        OldX86::new(true).code(0, &mut data);
+        assert_ne!(data[c..c + 5], one);
     }
 }
