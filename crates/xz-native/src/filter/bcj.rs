@@ -757,6 +757,8 @@ mod tests {
     /// that byte was 0x00 or 0xFF, its retry loop never ended (the hang in
     /// the advisory). The result must be the same as in pieces.
     #[test]
+    // A buffer over 4 GiB needs a 64-bit address space.
+    #[cfg(target_pointer_width = "64")]
     #[ignore = "allocates 4 GiB; run with --ignored on a large machine"]
     fn x86_buffer_over_4_gib() {
         // A skipped candidate (its last byte isn't 00/FF), then a
