@@ -53,9 +53,11 @@ build scripts or the memory-safety risk. Sibling of the C# library
   | Decompression of incompressible data, Linux | 2.4x | 14x |
   | CRC32 / CRC64, Linux (Zen 3) | 2.0x | 13-23x |
 
-  About 1.5x faster than [lzma-rust2](https://crates.io/crates/lzma-rust2),
-  the fastest pure-Rust alternative, at decompression, and 1.1-1.5x at
-  compression (presets 0-9; it has no extreme mode).
+  Compared with [lzma-rust2](https://crates.io/crates/lzma-rust2), the
+  fastest pure-Rust alternative: 1.5-1.7x faster at decompression, and
+  1.3-1.4x at compression of text and binary data at presets 0-9 (1.5-2.6x
+  on incompressible data). xz-native also has the extreme presets (`-e`,
+  `PRESET_EXTREME`); lzma-rust2 doesn't, so they aren't in that comparison.
 - **Drop-in compatible.** Matches liblzma 5.8.5's behavior, including which
   corrupt files it rejects and with which error. It's checked against xz's own
   test files, the `xz` CLI and differential tests with C liblzma. The encoder
