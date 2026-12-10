@@ -410,6 +410,20 @@ impl LzEncoder<Lzma1Encoder> {
         self.codec.lzma.out_limit = limit;
     }
 
+    /// Prepares for a new stream with the same options, keeping the
+    /// allocations, like the LZMA2 `restart`. The output limit and the end
+    /// marker setting stay.
+    pub(crate) fn restart(&mut self, opts: &LzmaOptions, filters: &[Filter]) -> Result<()> {
+        self.mf.reset();
+        let c = &mut self.codec;
+        c.lzma.restart(opts)?;
+        c.lzma.out_flushed = 0;
+        c.out_done = 0;
+        c.finished = false;
+        self.chain = ChainEncoder::new(filters);
+        Ok(())
+    }
+
     /// Input bytes encoded so far.
     pub(crate) fn uncomp_size(&self) -> u64 {
         self.codec.lzma.uncomp_size()

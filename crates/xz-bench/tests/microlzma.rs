@@ -1,12 +1,13 @@
-//! MicroLZMA (#103): `microlzma_encode` and `microlzma_decode` against
-//! liblzma's `lzma_microlzma_encoder()` and `lzma_microlzma_decoder()`:
-//! the same output and input used for every output size, and the same
-//! results decoding with exact and smaller sizes and broken input.
+//! MicroLZMA (#103, #220): `microlzma_encode`, `MicroLzmaEncoder` and
+//! `microlzma_decode` against liblzma's `lzma_microlzma_encoder()` and
+//! `lzma_microlzma_decoder()`: the same output and input used for every
+//! output size, also with a reused encoder, and the same results decoding
+//! with exact and smaller sizes and broken input.
 
 #![allow(unsafe_code)]
 
 use liblzma_sys as sys;
-use xz_native::{Error, LzmaOptions, microlzma_decode, microlzma_encode};
+use xz_native::{Error, LzmaOptions, MicroLzmaEncoder, microlzma_decode, microlzma_encode};
 
 /// liblzma's encoder into `out_size` bytes: `(input used, output)`, or
 /// `None` on an error.
@@ -164,30 +165,156 @@ fn decoder_matches_liblzma() {
                 }
                 sizes.push((used + 1, true));
                 for (size, exact) in sizes {
-                    let mut ours = vec![0u8; size];
-                    let r = microlzma_decode(input, &mut ours, o.dict_size, exact);
-                    let theirs = c_decode(input, size, o.dict_size, exact);
                     let ctx = format!(
                         "{} bytes in {out_size}, {what}, size {size}, exact {exact}",
                         data.len()
                     );
-                    match (r, theirs) {
-                        (Ok(()), Ok(c)) => assert!(ours == c, "{ctx}"),
-                        (Err(e), Err(c)) => {
-                            let want = match e {
-                                Error::Data => sys::LZMA_DATA_ERROR,
-                                Error::Options => sys::LZMA_OPTIONS_ERROR,
-                                Error::Truncated => sys::LZMA_BUF_ERROR,
-                                e => panic!("{ctx}: {e:?}"),
-                            };
-                            assert_eq!(want, c, "{ctx}");
-                        }
-                        (r, c) => panic!("{ctx}: ours {r:?}, liblzma {:?}", c.map(|_| ())),
-                    }
+                    same_decode(input, size, o.dict_size, exact, &ctx);
                     cases += 1;
                 }
             }
         }
     }
     assert!(cases > 300);
+}
+
+/// Decodes `input` with xz-native and liblzma and checks that both give
+/// the same output or the same error. Returns whether decoding succeeded.
+fn same_decode(input: &[u8], size: usize, dict_size: u32, exact: bool, ctx: &str) -> bool {
+    let mut ours = vec![0u8; size];
+    let r = microlzma_decode(input, &mut ours, dict_size, exact);
+    match (r, c_decode(input, size, dict_size, exact)) {
+        (Ok(()), Ok(c)) => {
+            assert!(ours == c, "{ctx}");
+            true
+        }
+        (Err(e), Err(c)) => {
+            let want = match e {
+                Error::Data => sys::LZMA_DATA_ERROR,
+                Error::Options => sys::LZMA_OPTIONS_ERROR,
+                Error::Truncated => sys::LZMA_BUF_ERROR,
+                e => panic!("{ctx}: {e:?}"),
+            };
+            assert_eq!(want, c, "{ctx}");
+            false
+        }
+        (r, c) => panic!("{ctx}: ours {r:?}, liblzma {:?}", c.map(|_| ())),
+    }
+}
+
+/// One encoder for many blocks gives the same blocks as a new liblzma
+/// encoder for each: nothing carries over from the previous block, even
+/// after a larger one, a different input, or a rejected output buffer.
+#[test]
+fn reused_encoder_matches_liblzma() {
+    let samples = samples();
+    for (preset, lc_lp) in [
+        (6, (3, 0)),
+        (0, (3, 0)),
+        (9 | xz_native::PRESET_EXTREME, (0, 2)),
+    ] {
+        let mut enc = MicroLzmaEncoder::new(&opts(preset, lc_lp)).unwrap();
+        // Big blocks between small ones, and the samples in both orders.
+        let sizes = [64, 1 << 20, 6, 4096, 100, 65536, 999, 7];
+        let order = (0..samples.len()).chain((0..samples.len()).rev());
+        for (i, s) in order.enumerate() {
+            let data = &samples[s];
+            for out_size in sizes.iter().cycle().skip(i).take(sizes.len()) {
+                let what = format!("{} bytes, preset {preset:#x}, out {out_size}", data.len());
+                let mut ours = vec![0u8; *out_size];
+                let (used, written) = enc.encode(data, &mut ours).unwrap();
+                let (c_used, c_out) = c_encode(data, *out_size, preset, lc_lp).unwrap();
+                assert_eq!(used, c_used, "{what}");
+                assert!(ours[..written] == c_out[..], "{what}");
+            }
+            assert_eq!(enc.encode(data, &mut [0u8; 5]), Err(Error::BufferTooSmall));
+        }
+    }
+}
+
+/// A long input split into blocks by one encoder, as EROFS does: every
+/// block as liblzma makes it, and the blocks decode to the input.
+#[test]
+fn reused_encoder_splits_input_like_liblzma() {
+    let data: Vec<u8> = samples().concat();
+    let preset = 6;
+    let o = opts(preset, (3, 0));
+    let mut enc = MicroLzmaEncoder::new(&o).unwrap();
+    let mut block = [0u8; 1024];
+    let (mut rest, mut back, mut blocks) = (&data[..], Vec::new(), 0);
+    while !rest.is_empty() {
+        let (used, written) = enc.encode(rest, &mut block).unwrap();
+        let (c_used, c_out) = c_encode(rest, block.len(), preset, (3, 0)).unwrap();
+        assert_eq!(
+            (used, &block[..written]),
+            (c_used, &c_out[..]),
+            "block {blocks}"
+        );
+        let start = back.len();
+        back.resize(start + used, 0);
+        microlzma_decode(&block[..written], &mut back[start..], o.dict_size, true).unwrap();
+        rest = &rest[used..];
+        blocks += 1;
+    }
+    assert!(back == data);
+    assert!(blocks > 20, "{blocks} blocks");
+}
+
+/// Every single-byte change in whole frames, decoded with the exact size
+/// and as a prefix: the same verdict and output as liblzma.
+#[test]
+fn every_corruption_matches_liblzma() {
+    let samples = samples();
+    let o = opts(6, (3, 0));
+    let (mut cases, mut decoded) = (0, 0);
+    for (data, out_size) in [(&samples[3], 300), (&samples[4], 300), (&samples[3], 1500)] {
+        let mut packed = vec![0u8; out_size];
+        let (used, written) = microlzma_encode(data, &mut packed, &o).unwrap();
+        packed.truncate(written);
+        for pos in 0..written {
+            for flip in [0x01, 0x80, 0xff] {
+                let mut input = packed.clone();
+                input[pos] ^= flip;
+                for (size, exact) in [(used, true), (used / 2, false)] {
+                    let ctx = format!("out {out_size}, byte {pos} ^ {flip:#x}, size {size}");
+                    decoded += usize::from(same_decode(&input, size, o.dict_size, exact, &ctx));
+                    cases += 1;
+                }
+            }
+        }
+    }
+    assert!(cases > 3_000, "{cases} cases");
+    // Some changes must still decode (a prefix can end before the change),
+    // and most must not.
+    assert!(decoded > 0 && decoded < cases / 2, "{decoded} of {cases}");
+}
+
+/// Output sizes, as a prefix and as an exact size: the same result as
+/// liblzma, and a prefix of the input whenever it succeeds.
+#[test]
+fn every_size_matches_liblzma() {
+    let samples = samples();
+    let o = opts(6, (3, 0));
+    for (data, out_size) in [(&samples[3], 200), (&samples[4], 200), (&samples[2], 6)] {
+        let mut packed = vec![0u8; out_size];
+        let (used, written) = microlzma_encode(data, &mut packed, &o).unwrap();
+        packed.truncate(written);
+        // All sizes up to 3000 bytes and around the end; all sizes of a large
+        // prefix would take a quadratic time.
+        for size in (0..=used + 2).filter(|&s| s < 3000 || s + 3 >= used) {
+            for exact in [false, true] {
+                let ctx = format!(
+                    "{} bytes in {out_size}, size {size}, exact {exact}",
+                    data.len()
+                );
+                let ok = same_decode(&packed, size, o.dict_size, exact, &ctx);
+                assert_eq!(ok, size <= used && (!exact || size == used), "{ctx}");
+                if ok {
+                    let mut back = vec![0u8; size];
+                    microlzma_decode(&packed, &mut back, o.dict_size, exact).unwrap();
+                    assert!(back == data[..size], "{ctx}");
+                }
+            }
+        }
+    }
 }

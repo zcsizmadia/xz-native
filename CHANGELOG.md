@@ -11,6 +11,14 @@ Stability section. Before 1.0, a minor version could change the API.
 
 ### Added
 
+- `MicroLzmaEncoder`: MicroLZMA for many blocks, keeping the window and
+  the match finder's tables between them, like liblzma's encoder reused
+  on one stream (erofs-utils). Each block is a new stream, byte-identical
+  to `microlzma_encode` and liblzma. 1 MiB of text in 4 KiB blocks at
+  preset 6 compresses 4.4x faster than with `microlzma_encode` with an
+  8 MiB dictionary (5.6 against 1.3 MiB/s; liblzma 4.4) and 1.7x faster
+  with 64 KiB (11.5 against 6.9 MiB/s; liblzma 8.4) on Windows x86-64
+  (#220).
 - `XzSeekableReader` uses `DecoderOptions::threads`: reading in order
   decodes the next Blocks on worker threads, up to `2 * threads` ahead
   within `memlimit_threading`, also when their Block Headers don't store
