@@ -10,8 +10,10 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 xz-native = { path = "../crates/xz-native" }
-# C liblzma 5.8.4, the reference for differential fuzzing only.
+# C liblzma 5.8.5, the reference for differential fuzzing only.
 liblzma = { version = "0.4.9", features = ["static"] }
+# Not used directly: 0.4.10 is the first release that bundles 5.8.5.
+liblzma-sys = { version = "0.4.10", features = ["static"] }
 
 [[bin]]
 name = "decode_xz"
