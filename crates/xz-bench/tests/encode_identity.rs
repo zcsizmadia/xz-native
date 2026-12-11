@@ -1,4 +1,4 @@
-//! Byte-identity of the encoder with C liblzma 5.8.4: for the same options
+//! Byte-identity of the encoder with C liblzma 5.8.5: for the same options
 //! and the same data, xz-native must write exactly the bytes liblzma
 //! writes (.xz, .lzma, block-split .xz, and multithreaded .xz against
 //! liblzma's multithreaded encoder), and both must decode it.

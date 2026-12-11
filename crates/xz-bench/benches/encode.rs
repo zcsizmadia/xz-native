@@ -1,5 +1,5 @@
 //! Compression throughput: xz-native vs lzma-rust2 (the fastest pure-Rust
-//! crate) vs liblzma 5.8.4 (C, reference), single-threaded, at presets 0,
+//! crate) vs liblzma 5.8.5 (C, reference), single-threaded, at presets 0,
 //! 1, 6, 9 and 9e. Inputs are the first 4 MiB of each dataset to keep the
 //! slow presets reasonable. xz-native and liblzma produce identical bytes.
 //!

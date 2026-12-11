@@ -1,4 +1,4 @@
-//! Deterministic differential test against C liblzma 5.8.4: valid streams
+//! Deterministic differential test against C liblzma 5.8.5: valid streams
 //! and thousands of mutated ones (bit flips, byte changes, truncation,
 //! insertion, trailing data) must give the same success/failure and
 //! identical output. The CI fuzz jobs do the same with coverage guidance.

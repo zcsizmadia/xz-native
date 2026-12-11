@@ -98,7 +98,7 @@ const PTHREAD_EXTRA: u64 = if cfg!(windows) {
 };
 /// `sizeof(lzma_stream_coder)` of `stream_encoder_mt.c` on 64-bit
 /// platforms.
-const STREAM_CODER_STRUCT: u64 = 520 + PTHREAD_EXTRA;
+const STREAM_CODER_STRUCT: u64 = 528 + PTHREAD_EXTRA;
 /// `sizeof(worker_thread)` plus two `sizeof(lzma_outbuf)` (the output
 /// queue holds two buffers per thread) on 64-bit platforms.
 const PER_THREAD_STRUCTS: u64 = 624 + PTHREAD_EXTRA;
