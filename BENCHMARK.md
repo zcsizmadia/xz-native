@@ -278,7 +278,7 @@ mode, so its -9e column is its plain -9.
 **Linux (EPYC 7543)**, at 5c74aa9 (1.2.0), each implementation on its own
 core of node 1, eight at once on separate CCDs. C liblzma 5.8.5 is built
 like liblzma's own build from a local copy of `liblzma-sys` 0.4.9 with the
-5.8.5 source (no `liblzma-sys` release bundles 5.8.5 yet); the 5.8.4
+5.8.5 source (no `liblzma-sys` release bundled 5.8.5 then; 0.4.10 does); the 5.8.4
 columns are `liblzma-sys` 0.4.9 as `xz-bench` builds it, tuned and plain.
 Ratios are xz-native over each C build.
 

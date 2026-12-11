@@ -8,7 +8,7 @@ released as v5.8.4.3).
 In priority order:
 
 1. **Performance.** Faster than every existing Rust implementation and at
-   least as fast as C liblzma 5.8.4, measured continuously (see
+   least as fast as C liblzma 5.8.5, measured continuously (see
    [Benchmarks](#benchmarks)).
 2. **Pure Rust.** No C code in the library, no C toolchain needed by users.
    `no_std` + `alloc` support; wasm works.
