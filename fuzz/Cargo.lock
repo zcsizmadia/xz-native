@@ -80,9 +80,9 @@ dependencies = [
 
 [[package]]
 name = "liblzma-sys"
-version = "0.4.9"
+version = "0.4.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7c7e3581f367a78d7b7e7ae948d023310556f0cfc13156c2e4e00e25616492b9"
+checksum = "21107a18c9a517bbcea5fef39844b052ae223095ff715b980545858dc7a1c670"
 dependencies = [
  "cc",
  "libc",
@@ -109,7 +109,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "xz-native"
-version = "0.1.0+xz.5.8.4"
+version = "1.2.0+xz.5.8.5"
 
 [[package]]
 name = "xz-native-fuzz"
