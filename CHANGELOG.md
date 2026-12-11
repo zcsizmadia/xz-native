@@ -9,6 +9,13 @@ Stability section. Before 1.0, a minor version could change the API.
 
 ## [Unreleased]
 
+## [1.3.0+xz.5.8.5]
+
+Still compatible with xz/liblzma 5.8.5. A reusable MicroLZMA encoder for
+many blocks, `XzSeekableReader` decoding ahead on worker threads, and a
+fix to the threaded encoder's memory usage, found once the tests linked
+C liblzma 5.8.5 (`liblzma-sys` 0.4.10) instead of 5.8.4.
+
 ### Added
 
 - `MicroLzmaEncoder`: MicroLZMA for many blocks, keeping the window and
@@ -507,7 +514,8 @@ First release. Compatible with xz/liblzma 5.8.4.
   the `portable` feature disables them.
 - `no_std` + `alloc` without the default `std` feature. MSRV 1.89.
 
-[Unreleased]: https://github.com/zcsizmadia/xz-native/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/zcsizmadia/xz-native/compare/v1.3.0...HEAD
+[1.3.0+xz.5.8.5]: https://github.com/zcsizmadia/xz-native/compare/v1.2.0...v1.3.0
 [1.2.0+xz.5.8.5]: https://github.com/zcsizmadia/xz-native/compare/v1.1.0...v1.2.0
 [1.1.0+xz.5.8.4]: https://github.com/zcsizmadia/xz-native/compare/v1.0.2...v1.1.0
 [1.0.2+xz.5.8.4]: https://github.com/zcsizmadia/xz-native/compare/v1.0.1...v1.0.2
