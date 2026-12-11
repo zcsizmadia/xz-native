@@ -6,7 +6,7 @@
 
 use crate::error::{Error, Result};
 use crate::lzma::lz_encoder::MfAction;
-use crate::lzma::lzma2_encoder::Lzma1Encoder;
+use crate::lzma::lzma2_encoder::{LzEncoder, Lzma1Encoder};
 use crate::options::LzmaOptions;
 use crate::raw::{RawDecoder, RawMethod, RawOptions};
 use crate::xz::stream::Status;
@@ -35,23 +35,106 @@ use crate::xz::stream::Status;
 /// assert_eq!(back, data[..used]);
 /// # Ok::<(), xz_native::Error>(())
 /// ```
+///
+/// Each call allocates a new encoder. To encode many blocks, use a
+/// [`MicroLzmaEncoder`], which keeps its memory between them.
 pub fn microlzma_encode(
     input: &[u8],
     output: &mut [u8],
     opts: &LzmaOptions,
 ) -> Result<(usize, usize)> {
-    let props = opts.lzma1_properties()?[0];
-    let mut enc = Lzma1Encoder::new_lz(opts, &[])?;
-    // `lzma_lzma_set_out_limit()`: 5 bytes can't hold any data.
+    // liblzma checks the options before the output size; both before
+    // allocating anything here.
+    opts.validate()?;
+    check_out_size(output)?;
+    MicroLzmaEncoder::new(opts)?.encode(input, output)
+}
+
+/// `lzma_lzma_set_out_limit()`: 5 bytes can't hold any data.
+fn check_out_size(output: &[u8]) -> Result<()> {
     if output.len() < 6 {
-        return Err(Error::BufferTooSmall);
+        Err(Error::BufferTooSmall)
+    } else {
+        Ok(())
     }
-    enc.set_out_limit(output.len() as u64);
-    let (mut ip, mut op) = (0, 0);
-    let done = enc.code(input, &mut ip, output, &mut op, MfAction::Finish)?;
-    debug_assert!(done, "the output fits by construction");
-    output[0] = !props;
-    Ok((enc.uncomp_size() as usize, op))
+}
+
+/// A MicroLZMA encoder for many blocks, like [`microlzma_encode`] but
+/// keeping its memory (the window and the match finder's tables) between
+/// calls. Each [`encode`](Self::encode) starts a new, independent stream,
+/// so the output is the same as from [`microlzma_encode`] and from
+/// liblzma.
+///
+/// Starting a stream still clears the match finder's hash table, whose
+/// size grows with the dictionary, as liblzma does. A block never refers
+/// to an earlier one, so a dictionary larger than the input one call
+/// encodes gains nothing and only makes that slower.
+///
+/// ```
+/// use xz_native::{LzmaOptions, MicroLzmaEncoder, microlzma_decode};
+///
+/// let data = b"MicroLZMA fills fixed-size blocks. ".repeat(500);
+/// let mut opts = LzmaOptions::preset(6)?;
+/// opts.dict_size = 64 << 10;
+/// let mut enc = MicroLzmaEncoder::new(&opts)?;
+/// let mut block = [0u8; 100];
+/// let mut rest = &data[..];
+/// while !rest.is_empty() {
+///     let (used, written) = enc.encode(rest, &mut block)?;
+///     let mut back = vec![0u8; used];
+///     microlzma_decode(&block[..written], &mut back, opts.dict_size, true)?;
+///     assert_eq!(back, rest[..used]);
+///     rest = &rest[used..];
+/// }
+/// # Ok::<(), xz_native::Error>(())
+/// ```
+#[derive(Debug)]
+pub struct MicroLzmaEncoder {
+    enc: LzEncoder<Lzma1Encoder>,
+    opts: LzmaOptions,
+    props: u8,
+    /// The encoder has been used since it was created or restarted.
+    dirty: bool,
+}
+
+impl MicroLzmaEncoder {
+    /// Allocates an encoder for `opts`. Options liblzma rejects are
+    /// [`Error::InvalidOptions`].
+    pub fn new(opts: &LzmaOptions) -> Result<Self> {
+        let props = opts.lzma1_properties()?[0];
+        let enc = Lzma1Encoder::new_lz(opts, &[])?;
+        Ok(Self {
+            enc,
+            opts: *opts,
+            props,
+            dirty: false,
+        })
+    }
+
+    /// The options the encoder was created with.
+    pub fn options(&self) -> &LzmaOptions {
+        &self.opts
+    }
+
+    /// Compresses as much of `input` as fits in `output`, as
+    /// [`microlzma_encode`] does. Returns `(input bytes encoded, output
+    /// bytes written)`. `output` must have room for at least 6 bytes, else
+    /// [`Error::BufferTooSmall`].
+    pub fn encode(&mut self, input: &[u8], output: &mut [u8]) -> Result<(usize, usize)> {
+        check_out_size(output)?;
+        if self.dirty {
+            self.enc.restart(&self.opts, &[])?;
+        }
+        self.dirty = true;
+        self.enc.set_out_limit(output.len() as u64);
+        let (mut ip, mut op) = (0, 0);
+        let done = self
+            .enc
+            .code(input, &mut ip, output, &mut op, MfAction::Finish)?;
+        debug_assert!(done, "the output fits by construction");
+        output[0] = !self.props;
+        Ok((self.enc.uncomp_size() as usize, op))
+    }
 }
 
 /// Decompresses MicroLZMA, like `lzma_microlzma_decoder()`, into all of

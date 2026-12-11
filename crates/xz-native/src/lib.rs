@@ -23,7 +23,8 @@
 //!
 //! Also: [`XzSeekableReader`] reads the Index (`xz --list`: Streams,
 //! Blocks, sizes, checks) and seeks; [`microlzma_encode`] and
-//! [`microlzma_decode`] for MicroLZMA (EROFS); filter strings like
+//! [`microlzma_decode`] for MicroLZMA (EROFS), and [`MicroLzmaEncoder`]
+//! for many blocks; filter strings like
 //! `xz --filters=` ([`RawOptions::from_filter_str`]); and the checksums
 //! [`crc32`], [`crc64`] and [`Sha256`].
 //!
@@ -146,7 +147,7 @@ pub use filter::{BcjKind, Filter, FilterOptions, FilterStringError, FilterString
 #[cfg(feature = "std")]
 pub use io::{AutoReader, LzipReader, LzmaReader, LzmaWriter, XzReader, XzWriter};
 pub use lzip::LzipDecoder;
-pub use microlzma::{microlzma_decode, microlzma_encode};
+pub use microlzma::{MicroLzmaEncoder, microlzma_decode, microlzma_encode};
 pub use oneshot::{
     compress, compress_bound, compress_lzma, compress_lzma_with_options, compress_raw,
     compress_to_slice, compress_with_options, compress_with_options_to_slice, decompress,
