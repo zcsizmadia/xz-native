@@ -2,7 +2,7 @@
 //! built from liblzma output with only one field made wrong (every other
 //! size and CRC is fixed up). Both xz-native decoders (one-shot, streaming
 //! and streaming through 1-byte buffers) must fail with the same error as
-//! C liblzma 5.8.4.
+//! C liblzma 5.8.5.
 
 use liblzma::stream::{Action, CONCATENATED, Check, Filters, LzmaOptions, Status, Stream};
 use xz_native::{DecoderOptions, Error, XzDecoder, crc32};

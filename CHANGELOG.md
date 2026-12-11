@@ -28,6 +28,13 @@ Stability section. Before 1.0, a minor version could change the API.
 - `XzSeekableReader::with_options` rejects more than 16384 threads with
   `Error::Options`, like the other decoders (it used to ignore `threads`).
 
+### Fixed
+
+- `EncoderOptions::encoder_memusage` with threads was 8 bytes below
+  liblzma 5.8.5's `lzma_stream_encoder_mt_memusage()`: 5.8.5 added a field to
+  the multithreaded encoder's state. The tests now link liblzma 5.8.5
+  (`liblzma-sys` 0.4.10), which caught it; they linked 5.8.4 before.
+
 ## [1.2.0+xz.5.8.5]
 
 Compatible with xz/liblzma 5.8.5 (released 2026-12-03, #205). Ports its

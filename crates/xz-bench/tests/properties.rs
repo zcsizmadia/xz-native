@@ -298,8 +298,8 @@ fn filter_flags() {
 #[test]
 fn one_shot_bcj_and_version() {
     // The version matches the reference source (third_party/xz). The C
-    // library comes from liblzma-sys, which can be behind it (5.8.4 while
-    // xz-native follows 5.8.5).
+    // library comes from liblzma-sys, which can be behind it (it bundled
+    // 5.8.4 until 0.4.10).
     let header = std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../third_party/xz/src/liblzma/api/lzma/version.h"),

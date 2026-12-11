@@ -1,5 +1,5 @@
 //! Decompression throughput: xz-native vs lzma-rust2 (the fastest pure-Rust
-//! crate) vs liblzma 5.8.4 (C, reference).
+//! crate) vs liblzma 5.8.5 (C, reference).
 
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use std::hint::black_box;

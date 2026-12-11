@@ -1,5 +1,5 @@
 //! Integrity check throughput: xz-native (runtime-selected SIMD) vs
-//! liblzma 5.8.4 (C), at several buffer sizes so both the large-buffer
+//! liblzma 5.8.5 (C), at several buffer sizes so both the large-buffer
 //! folding loop and the small-buffer overhead are visible.
 #![allow(unsafe_code)]
 
