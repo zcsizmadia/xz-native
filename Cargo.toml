@@ -5,7 +5,7 @@ default-members = ["crates/xz-native"]
 exclude = ["fuzz", "third_party"]
 
 [workspace.package]
-version = "1.2.0+xz.5.8.5"
+version = "1.3.0+xz.5.8.5"
 edition = "2024"
 rust-version = "1.89"
 license = "0BSD"

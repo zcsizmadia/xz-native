@@ -44,7 +44,7 @@ and `xz` 5.8.4 is in `/ucrt64/bin`.
 - CPU-specific code goes behind runtime detection in `cpu.rs`, with a
   portable fallback tested via the `portable` feature.
 - Versioning: SemVer with the matched xz version as build metadata
-  (`1.2.0+xz.5.8.5`), tags `vX.Y.Z` (see PROPOSAL.md).
+  (`1.3.0+xz.5.8.5`), tags `vX.Y.Z` (see PROPOSAL.md).
 
 ## Git and GitHub
 
