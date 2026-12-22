@@ -9,6 +9,11 @@ Stability section. Before 1.0, a minor version could change the API.
 
 ## [Unreleased]
 
+## [1.3.1+xz.5.8.5]
+
+Still compatible with xz/liblzma 5.8.5. Faster compression at presets 0
+and 1 and of incompressible data; no API or output changes.
+
 ### Changed
 
 - Compression of text and binary data is 2-4% faster at presets 0 and 1
@@ -522,7 +527,8 @@ First release. Compatible with xz/liblzma 5.8.4.
   the `portable` feature disables them.
 - `no_std` + `alloc` without the default `std` feature. MSRV 1.89.
 
-[Unreleased]: https://github.com/zcsizmadia/xz-native/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/zcsizmadia/xz-native/compare/v1.3.1...HEAD
+[1.3.1+xz.5.8.5]: https://github.com/zcsizmadia/xz-native/compare/v1.3.0...v1.3.1
 [1.3.0+xz.5.8.5]: https://github.com/zcsizmadia/xz-native/compare/v1.2.0...v1.3.0
 [1.2.0+xz.5.8.5]: https://github.com/zcsizmadia/xz-native/compare/v1.1.0...v1.2.0
 [1.1.0+xz.5.8.4]: https://github.com/zcsizmadia/xz-native/compare/v1.0.2...v1.1.0
