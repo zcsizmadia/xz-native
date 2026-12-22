@@ -724,10 +724,11 @@ impl LzmaEncoder {
         }
 
         let buf = buf + 1;
-        let limit = 2.max(len_main - 1) as usize;
+        let limit = 2.max(len_main - 1);
         for &rep in &self.reps {
             let back = buf - rep as usize - 1;
-            if mf.buf[buf..buf + limit] == mf.buf[back..back + limit] {
+            // Not a slice comparison: that calls memcmp for a few bytes.
+            if memcmplen(&mf.buf, buf, back, 0, limit) == limit {
                 return (u32::MAX, 1);
             }
         }
