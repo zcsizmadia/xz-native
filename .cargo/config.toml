@@ -1,9 +1,10 @@
 # C liblzma (crates/xz-bench and fuzz/ only) is built by `liblzma-sys`,
-# whose config.h leaves out fast unaligned access and the CLMUL / ARM64 CRC
-# code. These per-target flags turn on what liblzma's own CMake build
-# detects on each platform (and the lzip decoder in `lzma_auto_decoder`,
-# on by default there), so benchmarks and differential tests compare
-# against the liblzma that distributions and the `xz` CLI ship (#85).
+# whose config.h leaves out the ARM64 CRC code and, before 0.4.11, fast
+# unaligned access and the CLMUL CRC code. These per-target flags turn on
+# what liblzma's own CMake build detects on each platform (and the lzip
+# decoder in `lzma_auto_decoder`, on by default there), so benchmarks and
+# differential tests compare against the liblzma that distributions and the
+# `xz` CLI ship (#85).
 #
 # To measure the plain `liblzma-sys` build instead, override the variable
 # for your target with an empty value, for example:

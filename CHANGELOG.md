@@ -9,6 +9,14 @@ Stability section. Before 1.0, a minor version could change the API.
 
 ## [Unreleased]
 
+### Changed
+
+- Compression of text and binary data is 2-4% faster at presets 0 and 1
+  (no `memcmp` calls for a few bytes), and incompressible data is 10-15%
+  faster at preset 6 and 4-6% at 9 and 9e, where the BT4 match finder now
+  also prefetches the first tree node of the next position (x86-64). The
+  output is unchanged (#229).
+
 ## [1.3.0+xz.5.8.5]
 
 Still compatible with xz/liblzma 5.8.5. A reusable MicroLZMA encoder for
