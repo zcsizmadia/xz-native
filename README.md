@@ -34,9 +34,9 @@ build scripts or the memory-safety risk. Sibling of the C# library
   `portable` feature selects (no `unsafe` code runs then). Every push is
   fuzzed, and the results are compared with C liblzma on millions of
   mutated files.
-- **As fast as liblzma: about even at single-threaded decompression, faster
-  at multithreaded decompression, compression (every preset), checksums
-  and incompressible data.** Two C
+- **As fast as liblzma: on x86-64, about even at single-threaded
+  decompression, faster at multithreaded decompression, compression (every
+  preset), checksums and incompressible data.** Two C
   references: liblzma configured like its own build (fast unaligned
   access, CLMUL CRC, assembly decoder), and older `liblzma-sys` builds
   (`xz2`, `liblzma`), which have neither of the first two. `liblzma-sys`
@@ -53,6 +53,12 @@ build scripts or the memory-safety risk. Sibling of the C# library
   | Decompression, multithreaded, Linux (one-shot) | 1.12-1.19x at 4-16 threads, 1.51-1.72x at 32 | 1.20-1.28x at 4-16 threads, 1.61-1.63x at 32 |
   | Decompression of incompressible data, Linux | 2.4x | 14x |
   | CRC32 / CRC64, Linux (Zen 3) | 2.0x | 13-23x |
+
+  These numbers are from x86-64 machines. **arm64 is benchmarked only on
+  GitHub-hosted CI runners** (shared virtual machines, so trends rather than
+  reference numbers). On Linux arm64 there, decompression and preset 0 are
+  faster than liblzma 5.8.5, but presets 6-9e are slower (0.51-0.89x); see
+  [BENCHMARK.md](BENCHMARK.md#github-hosted-runners).
 
   Compared with [lzma-rust2](https://crates.io/crates/lzma-rust2), the
   fastest pure-Rust alternative: 1.5-1.7x faster at decompression, and

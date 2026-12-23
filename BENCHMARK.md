@@ -23,6 +23,12 @@ releases and adding more platforms and the Silesia corpus.
 | **Windows** | Intel i7-12800H (Alder Lake) | Windows 11 | MSVC, without assembly (what `xz2`/`liblzma` build on Windows) |
 | **Linux, small** | AMD Ryzen 5 3500U (Zen+, 4 MB L3), one core pinned | Ubuntu 26.04 (glibc 2.43, THP `madvise`) | GCC (`liblzma-sys`); also Ubuntu's `xz` 5.8.3 |
 
+> **arm64 numbers come only from CI runners.** No dedicated arm64 machine
+> has been benchmarked: every arm64 result here is from the Benchmarks
+> workflow on GitHub-hosted runners, which are shared virtual machines with
+> short measurements. Treat them as trends, not as reference numbers like
+> those of the machines above; see [GitHub-hosted runners](#github-hosted-runners).
+
 The Rust code is built with the stable toolchain and the workspace `bench`
 profile (fat LTO, one codegen unit).
 
@@ -487,20 +493,31 @@ passes there.
 
 ## GitHub-hosted runners
 
-The Benchmarks workflow at bddff8f (the library as at da40bf3), on shared
-virtual machines with short measurements (`--measurement-time 5`), so
-treat these as trends: single runs at presets 6-9e vary by 10-20%. Speed
-ratios, xz-native over C liblzma (`liblzma-sys`), single thread:
+The Benchmarks workflow, on shared virtual machines with short measurements
+(`--measurement-time 5`). **These are the only arm64 benchmarks**; no
+dedicated arm64 machine was used. So treat these as trends: single runs at
+presets 6-9e vary by 10-20%. Speed ratios, xz-native over C liblzma, single
+thread. The x64 rows are from bddff8f (the library as at da40bf3) against
+the plain `liblzma-sys` build of 5.8.4; the arm64 rows are from cf610d3
+(1.3.0, the run of 2026-12-21) against the tuned build of 5.8.5, so the two
+groups are not comparable with each other:
 
 | Runner | Decompression | Incompressible | Compression -0/-1 | Compression -6 to -9e | CRC32 | CRC64 |
 |---|---|---|---|---|---|---|
 | Linux x64 | 1.04-1.11x | 13.4-13.7x | 1.43-1.55x | 0.99-1.18x | 13x | 22x |
-| Linux arm64 | 1.19-1.24x | 10.3x | 1.03-1.39x | 0.88-1.24x | 10-12x | 17-18x |
+| Linux arm64 | 1.19-1.24x | 10.6-10.7x | 0.85-1.27x | 0.51-0.89x | 0.99-1.00x | 17-18x |
 | Windows x64 | 1.41-1.44x | 5.2-5.8x | 1.29-2.38x | 0.99-1.32x | 13-14x | 24-25x |
-| Windows arm64 | 1.27-1.36x | 4.6-5.2x | 1.27-1.64x | 1.05-1.27x | 11-12x | 18-26x |
+| Windows arm64 | 1.24-1.31x | 4.7-5.1x | 1.24-1.55x | 0.81-1.23x | 0.95-1.04x | 16-19x |
 
 Incompressible data decodes at 10.8-12.0 GiB/s on Linux and about
 3.9 GiB/s on Windows (fresh pages, see above).
+
+On Linux arm64, xz-native is slower than liblzma 5.8.5 at presets 6-9e:
+0.79-0.85x on text, 0.84-0.89x on binary and 0.51-0.61x on random data.
+liblzma 5.8.5 added hash bucket prefetching for every GCC and Clang target,
+while xz-native prefetches only on x86-64. That is the likely cause, not yet
+confirmed by an A/B run. MSVC builds of liblzma, as on Windows arm64, don't
+prefetch.
 
 **macOS** has no numbers here. The hosted macOS runner is a small shared
 virtual machine that runs far below real Apple Silicon, so macOS must be
