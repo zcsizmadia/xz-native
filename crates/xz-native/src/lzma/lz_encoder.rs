@@ -90,16 +90,33 @@ fn read64(buf: &[u8], i: usize) -> u64 {
 }
 
 /// Prefetch hint for `p` (any address).
-#[cfg(all(target_arch = "x86_64", not(feature = "portable")))]
+#[cfg(all(
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    not(feature = "portable")
+))]
 #[inline(always)]
 fn prefetch<T>(p: *const T) {
     // SAFETY: prefetching is only a hint: it never faults and has no
     // observable effect, whatever the address (callers use wrapping
     // arithmetic, so no out-of-bounds pointer offsets are made).
-    #[allow(unsafe_code)]
+    #[allow(unsafe_code, clippy::pointers_in_nomem_asm_block)]
     unsafe {
-        use core::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
-        _mm_prefetch::<_MM_HINT_T0>(p.cast());
+        #[cfg(target_arch = "x86_64")]
+        {
+            use core::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
+            _mm_prefetch::<_MM_HINT_T0>(p.cast());
+        }
+        // The intrinsic (`core::arch::aarch64::_prefetch`) isn't stable. Miri
+        // doesn't run inline assembly. `nomem`: a prefetch doesn't access
+        // memory as far as the program can tell.
+        #[cfg(all(target_arch = "aarch64", not(miri)))]
+        core::arch::asm!(
+            "prfm pldl1keep, [{p}]",
+            p = in(reg) p,
+            options(nomem, nostack, preserves_flags),
+        );
+        #[cfg(all(target_arch = "aarch64", miri))]
+        let _ = p;
     }
 }
 
@@ -116,7 +133,10 @@ fn prefetch_children(
     cyclic_pos: u32,
     cyclic_size: u32,
 ) {
-    #[cfg(all(target_arch = "x86_64", not(feature = "portable")))]
+    #[cfg(all(
+        any(target_arch = "x86_64", target_arch = "aarch64"),
+        not(feature = "portable")
+    ))]
     for &child in &son[pair..pair + 2] {
         let d = pos.wrapping_sub(child);
         let slot =
@@ -126,7 +146,10 @@ fn prefetch_children(
         prefetch(son.as_ptr().wrapping_add(slot as usize * 2));
         prefetch(buf.as_ptr().wrapping_add(cur.wrapping_sub(d as usize)));
     }
-    #[cfg(not(all(target_arch = "x86_64", not(feature = "portable"))))]
+    #[cfg(not(all(
+        any(target_arch = "x86_64", target_arch = "aarch64"),
+        not(feature = "portable")
+    )))]
     let _ = (buf, son, pair, pos, cur, cyclic_pos, cyclic_size);
 }
 
@@ -527,7 +550,10 @@ impl Mf {
     /// window's slack, so the hash can be garbage there.
     #[inline(always)]
     fn prefetch_next_hash4<const OFF: usize, const HASH3: bool>(&self, cur: usize) {
-        #[cfg(all(target_arch = "x86_64", not(feature = "portable")))]
+        #[cfg(all(
+            any(target_arch = "x86_64", target_arch = "aarch64"),
+            not(feature = "portable")
+        ))]
         if let Some(b) = self.buf.get(cur + OFF..cur + OFF + 4) {
             let t3 = hash_byte(b[0]) ^ b[1] as u32 ^ ((b[2] as u32) << 8);
             if HASH3 {
@@ -544,7 +570,10 @@ impl Mf {
                     .wrapping_add(FIX_4_HASH_SIZE + hv as usize),
             );
         }
-        #[cfg(not(all(target_arch = "x86_64", not(feature = "portable"))))]
+        #[cfg(not(all(
+            any(target_arch = "x86_64", target_arch = "aarch64"),
+            not(feature = "portable")
+        )))]
         let _ = cur;
     }
 
@@ -554,7 +583,10 @@ impl Mf {
     /// change before the next search, and the slot can be off by a wrap.
     #[inline(always)]
     fn prefetch_next_node4(&self, cur: usize) {
-        #[cfg(all(target_arch = "x86_64", not(feature = "portable")))]
+        #[cfg(all(
+            any(target_arch = "x86_64", target_arch = "aarch64"),
+            not(feature = "portable")
+        ))]
         if let Some(b) = self.buf.get(cur + 1..cur + 5) {
             let t3 = hash_byte(b[0]) ^ b[1] as u32 ^ ((b[2] as u32) << 8);
             let hv = (t3 ^ (hash_byte(b[3]) << 5)) & self.hash_mask;
@@ -573,7 +605,10 @@ impl Mf {
                 );
             }
         }
-        #[cfg(not(all(target_arch = "x86_64", not(feature = "portable"))))]
+        #[cfg(not(all(
+            any(target_arch = "x86_64", target_arch = "aarch64"),
+            not(feature = "portable")
+        )))]
         let _ = cur;
     }
 
@@ -581,7 +616,10 @@ impl Mf {
     /// hashing.
     #[inline(always)]
     fn prefetch_next_hash3<const OFF: usize>(&self, cur: usize) {
-        #[cfg(all(target_arch = "x86_64", not(feature = "portable")))]
+        #[cfg(all(
+            any(target_arch = "x86_64", target_arch = "aarch64"),
+            not(feature = "portable")
+        ))]
         if let Some(b) = self.buf.get(cur + OFF..cur + OFF + 3) {
             let hv = (hash_byte(b[0]) ^ b[1] as u32 ^ ((b[2] as u32) << 8)) & self.hash_mask;
             prefetch(
@@ -590,7 +628,10 @@ impl Mf {
                     .wrapping_add(FIX_3_HASH_SIZE + hv as usize),
             );
         }
-        #[cfg(not(all(target_arch = "x86_64", not(feature = "portable"))))]
+        #[cfg(not(all(
+            any(target_arch = "x86_64", target_arch = "aarch64"),
+            not(feature = "portable")
+        )))]
         let _ = cur;
     }
 

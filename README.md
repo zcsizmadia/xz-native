@@ -56,8 +56,9 @@ build scripts or the memory-safety risk. Sibling of the C# library
 
   These numbers are from x86-64 machines. **arm64 is benchmarked only on
   GitHub-hosted CI runners** (shared virtual machines, so trends rather than
-  reference numbers). On Linux arm64 there, decompression and preset 0 are
-  faster than liblzma 5.8.5, but presets 6-9e are slower (0.51-0.89x); see
+  reference numbers). On Linux arm64 there, decompression is faster than
+  liblzma 5.8.5, and so is compression (1.01-1.41x) except for binary data at
+  preset 6 (0.92-0.97x); see
   [BENCHMARK.md](BENCHMARK.md#github-hosted-runners).
 
   Compared with [lzma-rust2](https://crates.io/crates/lzma-rust2), the

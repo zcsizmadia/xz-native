@@ -9,6 +9,14 @@ Stability section. Before 1.0, a minor version could change the API.
 
 ## [Unreleased]
 
+### Changed
+
+- Compression on AArch64 is faster: the match finders now prefetch there
+  too, as on x86-64. On Linux arm64 (GitHub-hosted runners), text and binary
+  are 11-32% faster at presets 6-9e and random data 2.2-2.7x; presets 0-3
+  gain 0-12% on text and binary and 24-56% on random data. The output is
+  unchanged (#233).
+
 ## [1.3.1+xz.5.8.5]
 
 Still compatible with xz/liblzma 5.8.5. Faster compression at presets 0

@@ -500,24 +500,36 @@ presets 6-9e vary by 10-20%. Speed ratios, xz-native over C liblzma, single
 thread. The x64 rows are from bddff8f (the library as at da40bf3) against
 the plain `liblzma-sys` build of 5.8.4; the arm64 rows are from cf610d3
 (1.3.0, the run of 2026-12-21) against the tuned build of 5.8.5, so the two
-groups are not comparable with each other:
+groups are not comparable with each other. Compression on Linux arm64 is from
+the A/B run of [#233] below; Windows arm64 is from before that change:
 
 | Runner | Decompression | Incompressible | Compression -0/-1 | Compression -6 to -9e | CRC32 | CRC64 |
 |---|---|---|---|---|---|---|
 | Linux x64 | 1.04-1.11x | 13.4-13.7x | 1.43-1.55x | 0.99-1.18x | 13x | 22x |
-| Linux arm64 | 1.19-1.24x | 10.6-10.7x | 0.85-1.27x | 0.51-0.89x | 0.99-1.00x | 17-18x |
+| Linux arm64 | 1.19-1.24x | 10.6-10.7x | 1.08-1.30x | 0.92-1.41x | 0.99-1.00x | 17-18x |
 | Windows x64 | 1.41-1.44x | 5.2-5.8x | 1.29-2.38x | 0.99-1.32x | 13-14x | 24-25x |
 | Windows arm64 | 1.24-1.31x | 4.7-5.1x | 1.24-1.55x | 0.81-1.23x | 0.95-1.04x | 16-19x |
 
 Incompressible data decodes at 10.8-12.0 GiB/s on Linux and about
 3.9 GiB/s on Windows (fresh pages, see above).
 
-On Linux arm64, xz-native is slower than liblzma 5.8.5 at presets 6-9e:
-0.79-0.85x on text, 0.84-0.89x on binary and 0.51-0.61x on random data.
-liblzma 5.8.5 added hash bucket prefetching for every GCC and Clang target,
-while xz-native prefetches only on x86-64. That is the likely cause, not yet
-confirmed by an A/B run. MSVC builds of liblzma, as on Windows arm64, don't
-prefetch.
+On AArch64, the match finders prefetch since [#233], as on x86-64. Before
+that, liblzma 5.8.5, which prefetches hash buckets on every GCC and Clang
+target, was faster at presets 6-9e on Linux arm64 (xz-native at 0.51-0.89x).
+An A/B run on two hosted runners (`main` at 42d2531, the change at a0b7e0f and
+the tuned liblzma 5.8.5 alternated on one core, medians of seven rounds; a
+range is the two runners):
+
+| Preset | text: / before | / liblzma | binary: / before | / liblzma | random: / before | / liblzma |
+|---|---|---|---|---|---|---|
+| -0 | 1.01-1.02x | 1.28-1.30x | 1.01-1.03x | 1.22x | 1.24-1.25x | 1.27-1.30x |
+| -1 | 1.12x | 1.08-1.09x | 1.06-1.08x | 1.10x | 1.35-1.38x | 1.13-1.14x |
+| -3 | 1.02-1.09x | 1.02-1.07x | 1.00-1.03x | 1.02-1.06x | 1.53-1.56x | 1.03-1.04x |
+| -6 | 1.19-1.23x | 1.04-1.06x | 1.12x | 0.92-0.97x | 2.25-2.37x | 1.40-1.41x |
+| -9 | 1.24-1.29x | 1.08-1.11x | 1.11-1.15x | 1.01-1.03x | 2.70-2.71x | 1.37-1.38x |
+| -9e | 1.24-1.32x | 1.04-1.11x | 1.11-1.16x | 1.02-1.04x | 2.65x | 1.36-1.37x |
+
+[#233]: https://github.com/zcsizmadia/xz-native/pull/233
 
 **macOS** has no numbers here. The hosted macOS runner is a small shared
 virtual machine that runs far below real Apple Silicon, so macOS must be
