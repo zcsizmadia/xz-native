@@ -608,4 +608,126 @@ mod tests {
         assert!(plausible_block(u64::MAX, u64::MAX));
         assert!(!plausible_block(0, 1));
     }
+
+    // The public functions decode again with the streaming (or the
+    // single-threaded) decoder when a function here fails, so only calling
+    // these directly shows that the fast paths work.
+
+    const BLOCK: usize = 10_000;
+
+    /// Text in Blocks of [`BLOCK`] bytes, the last one shorter.
+    fn sample(blocks: usize) -> (Vec<u8>, Vec<u8>) {
+        let data: Vec<u8> = b"the fast path must work by itself "
+            .iter()
+            .copied()
+            .cycle()
+            .take(blocks * BLOCK - 1234)
+            .collect();
+        let opts = crate::EncoderOptions::preset(1)
+            .unwrap()
+            .block_size(BLOCK as u64);
+        let packed = crate::compress_with_options(&data, &opts).unwrap();
+        (data, packed)
+    }
+
+    /// `packed` with a wrong Check in its first Block.
+    fn bad_check(packed: &[u8]) -> Vec<u8> {
+        let first = &crate::seek::parse_slice(packed, &DecoderOptions::new()).unwrap()[0];
+        let mut bad = packed.to_vec();
+        // The Check is the end of the Unpadded Size, after the Block Padding.
+        let end = first.compressed_offset + first.unpadded_size.next_multiple_of(4);
+        bad[end as usize - 1] ^= 1;
+        bad
+    }
+
+    #[test]
+    fn slice_fast_path_decodes() {
+        let (data, packed) = sample(3);
+        for threads in [1, 2, 4, crate::xz::mt::THREADS_MAX] {
+            let opts = DecoderOptions::new().threads(threads);
+            for extra in [0, 100] {
+                let mut out = vec![0; data.len() + extra];
+                assert_eq!(
+                    decompress_to_slice(&packed, &opts, &mut out),
+                    Ok(data.len())
+                );
+                assert!(out[..data.len()] == data);
+                out.fill(0);
+                assert_eq!(
+                    decompress_threads_to_slice(&packed, &opts, &mut out),
+                    Ok(data.len()),
+                    "threads={threads}"
+                );
+                assert!(out[..data.len()] == data, "threads={threads}");
+            }
+        }
+        let opts = DecoderOptions::new().threads(crate::xz::mt::THREADS_MAX + 1);
+        assert_eq!(
+            decompress_threads_to_slice(&packed, &opts, &mut vec![0; data.len()]),
+            Err(Error::Options)
+        );
+    }
+
+    #[test]
+    fn slice_fast_path_verifies_checks() {
+        let (data, packed) = sample(3);
+        let bad = bad_check(&packed);
+        let opts = DecoderOptions::new().threads(2);
+        let mut out = vec![0; data.len()];
+        assert_eq!(
+            decompress_to_slice(&bad, &opts, &mut out),
+            Err(Error::CheckMismatch)
+        );
+        assert!(decompress_threads_to_slice(&bad, &opts, &mut out).is_err());
+        let opts = opts.ignore_check(true);
+        for f in [decompress_to_slice, decompress_threads_to_slice] {
+            out.fill(0);
+            assert_eq!(f(&bad, &opts, &mut out), Ok(data.len()));
+            assert!(out == data);
+        }
+    }
+
+    #[test]
+    fn blocks_decode_in_parallel() {
+        let (data, packed) = sample(3);
+        let opts = DecoderOptions::new().threads(2);
+        let (blocks, threads) = parallel_plan(&packed, &opts).unwrap();
+        let mut out = vec![0; data.len()];
+        assert!(decode_parallel(&packed, &opts, &blocks, threads, &mut out));
+        assert!(out == data);
+        assert!(!decode_parallel(
+            &bad_check(&packed),
+            &opts,
+            &blocks,
+            threads,
+            &mut out
+        ));
+    }
+
+    #[test]
+    fn parallel_plan_blocks_and_threads() {
+        let plan = |packed: &[u8], opts: DecoderOptions| {
+            parallel_plan(packed, &opts).map(|(blocks, threads)| (blocks.len(), threads))
+        };
+        let opts = DecoderOptions::new();
+        let (_, two) = sample(2);
+        let (_, three) = sample(3);
+        assert_eq!(plan(&two, opts.threads(2)), Some((2, 2)));
+        assert_eq!(plan(&three, opts.threads(4)), Some((3, 4)));
+        // One thread, one Block, or data that may follow the Stream.
+        assert_eq!(plan(&three, opts.threads(1)), None);
+        assert_eq!(plan(&sample(1).1, opts.threads(4)), None);
+        assert_eq!(plan(&three, opts.threads(4).concatenated(false)), None);
+        assert_eq!(plan(&three[..three.len() - 1], opts.threads(4)), None);
+
+        // As many threads as Blocks fit in the limit.
+        let fits = |n: usize| (n * BLOCK) as u64;
+        let opts = opts.threads(4);
+        assert_eq!(plan(&three, opts.memlimit_threading(fits(3))), Some((3, 3)));
+        assert_eq!(
+            plan(&three, opts.memlimit_threading(fits(3) - 1)),
+            Some((3, 2))
+        );
+        assert_eq!(plan(&three, opts.memlimit_threading(fits(2) - 1)), None);
+    }
 }
