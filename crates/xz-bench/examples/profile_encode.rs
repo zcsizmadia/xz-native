@@ -1,14 +1,14 @@
 //! Encodes one benchmark dataset in a loop, for profiling and quick A/B
 //! runs, and prints the throughput.
 //!
-//! Usage: profile_encode <text|binary|random|file> <preset, e.g. 6 or 9e> <iterations> [native|liblzma|rust2|all] [threads] [MiB]
+//! Usage: profile_encode <text|binary|random|file> <preset, e.g. 6 or 9e> <iterations> [native|liblzma|rust2|all|mf] [threads] [MiB]
 //!
 //! With `threads`, xz-native uses `EncoderOptions::threads` and liblzma its
 //! multithreaded encoder (`lzma_stream_encoder_mt`, default Block size);
 //! both write the same bytes, except at 1 thread, where xz-native is the
 //! single-threaded encoder and liblzma still writes multithreaded-format
 //! Blocks. lzma-rust2 is skipped then. `MiB` repeats the dataset to that
-//! size.
+//! size. `mf` compares `EncoderOptions::match_finder_thread` off and on.
 
 use std::io::Write;
 use std::time::Instant;
@@ -59,6 +59,36 @@ fn main() {
         run("xz-native", &|| {
             xz_native::compress_with_options(&data, &opts).unwrap()
         });
+    }
+    if which == "mf" {
+        let preset = level
+            | if extreme {
+                xz_native::PRESET_EXTREME
+            } else {
+                0
+            };
+        let opts = xz_native::EncoderOptions::preset(preset).unwrap();
+        let with = opts.clone().match_finder_thread(true);
+        // Alternating, so both see the same machine load.
+        let (mut one, mut two) = (f64::MAX, f64::MAX);
+        let mut size = 0;
+        for _ in 0..iters {
+            let t = Instant::now();
+            let a = xz_native::compress_with_options(&data, &opts).unwrap();
+            one = one.min(t.elapsed().as_secs_f64());
+            let t = Instant::now();
+            let b = xz_native::compress_with_options(&data, &with).unwrap();
+            two = two.min(t.elapsed().as_secs_f64());
+            assert!(a == b, "output differs");
+            size = a.len();
+        }
+        let mib = data.len() as f64 / (1 << 20) as f64;
+        println!(
+            "{name:7} -{preset_arg:3} {:7.2} -> {:7.2} MiB/s  {:.2}x  identical, {size} bytes",
+            mib / one,
+            mib / two,
+            one / two
+        );
     }
     if which == "liblzma" || which == "all" {
         let preset = level

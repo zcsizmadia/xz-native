@@ -6,6 +6,8 @@ pub(crate) mod encoder;
 pub(crate) mod lz_encoder;
 pub(crate) mod lzma2;
 pub(crate) mod lzma2_encoder;
+#[cfg(feature = "std")]
+pub(crate) mod mf_thread;
 pub(crate) mod range_encoder;
 #[cfg(all(target_arch = "x86_64", not(feature = "portable"), not(miri)))]
 mod x86_asm;

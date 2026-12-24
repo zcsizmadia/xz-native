@@ -9,6 +9,15 @@ Stability section. Before 1.0, a minor version could change the API.
 
 ## [Unreleased]
 
+### Added
+
+- `EncoderOptions::match_finder_thread`: one-shot compression can search for
+  matches on a second thread, which helps with one large Block, where
+  `threads` can't. The output is the same. At presets 6 and 9, a 37 MiB mix
+  of source code and a DLL compresses about 1.4x faster, and the synthetic
+  text, binary and random data 1.1-1.6x (Windows x86-64, i7-12800H). Off by
+  default; ignored at presets 0-3 and by the streaming encoders.
+
 ### Changed
 
 - Compression on AArch64 is faster: the match finders now prefetch there

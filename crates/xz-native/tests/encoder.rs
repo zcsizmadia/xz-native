@@ -550,3 +550,33 @@ fn encoder_memusage() {
         Err(Error::InvalidOptions)
     );
 }
+
+/// `match_finder_thread` gives the same bytes and errors.
+#[cfg(feature = "std")]
+#[test]
+fn match_finder_thread_same_results() {
+    let data: Vec<u8> = (0..300_000u32)
+        .flat_map(|i| (i.wrapping_mul(i) >> 7).to_le_bytes())
+        .collect();
+    let one = xz_native::EncoderOptions::preset(6).unwrap();
+    let two = one.clone().match_finder_thread(true);
+    let packed = xz_native::compress_with_options(&data, &one).unwrap();
+    assert!(xz_native::compress_with_options(&data, &two).unwrap() == packed);
+
+    let mut out = vec![0; packed.len()];
+    let n = xz_native::compress_with_options_to_slice(&data, &two, &mut out).unwrap();
+    assert!(out[..n] == packed);
+    // An error with most of the input left must stop the thread.
+    for len in [0, 1, 100, packed.len() - 1] {
+        assert_eq!(
+            xz_native::compress_with_options_to_slice(&data, &two, &mut out[..len]),
+            Err(xz_native::Error::BufferTooSmall)
+        );
+    }
+    let mut bad = two;
+    bad.lzma.lc = 9;
+    assert_eq!(
+        xz_native::compress_with_options(&data, &bad),
+        Err(xz_native::Error::InvalidOptions)
+    );
+}

@@ -316,6 +316,21 @@ pub struct EncoderOptions {
     /// of one. Without the `std` feature, `true` is
     /// [`Error::InvalidOptions`].
     pub multithreaded: bool,
+    /// Search for matches on a second thread (default false). The output is
+    /// the same, so this only trades CPU time and memory for speed; it
+    /// helps with one large Block, where [`threads`](Self::threads) can't.
+    ///
+    /// Used by [`compress_with_options`](crate::compress_with_options) and
+    /// [`compress_with_options_to_slice`](crate::compress_with_options_to_slice)
+    /// for inputs of at least 64 KiB that make one Block, with a binary tree
+    /// match finder (presets 4-9) and without `threads` or `multithreaded`.
+    /// Ignored otherwise, by the streaming encoders and without the `std`
+    /// feature.
+    ///
+    /// Memory: a second window (about 13 MiB at preset 6, 97 MiB at 9) and
+    /// up to about 10 MiB of matches, not included in
+    /// [`encoder_memusage`](Self::encoder_memusage).
+    pub match_finder_thread: bool,
 }
 
 impl Default for EncoderOptions {
@@ -327,6 +342,7 @@ impl Default for EncoderOptions {
             block_size: 0,
             threads: 1,
             multithreaded: false,
+            match_finder_thread: false,
         }
     }
 }
@@ -338,6 +354,7 @@ setters!(EncoderOptions {
     block_size: u64,
     threads: usize,
     multithreaded: bool,
+    match_finder_thread: bool,
 });
 
 impl EncoderOptions {
