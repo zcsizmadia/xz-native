@@ -11,7 +11,7 @@ use super::stream::{DecoderOptions, IndexDecoder, RecordHash, UnsupportedCheck};
 use crate::check::{Check, CheckState};
 use crate::error::{Error, Result};
 use crate::filter::{ChainDecoder, Filter, InPlaceFilters};
-use crate::lzma::dict::{Dict, EXTRA as DICT_EXTRA};
+use crate::lzma::dict::{Dict, DictBuf, EXTRA as DICT_EXTRA};
 use crate::lzma::lzma2::Lzma2Decoder;
 use crate::lzma::{LzCodec, Progress};
 use alloc::vec;
@@ -93,6 +93,38 @@ fn truncated_block_error(area: &[u8], hdr: &BlockHeader) -> Error {
     }
 }
 
+/// The input that can hold a Block's Compressed Data, and whether it ends
+/// before the declared end of that data.
+fn block_area<'a>(input: &'a [u8], hdr: &BlockHeader) -> (&'a [u8], bool) {
+    match hdr.compressed_size.map(usize::try_from) {
+        Some(Ok(c)) if c <= input.len() => (&input[..c], false),
+        Some(_) => (input, true),
+        None => (input, false),
+    }
+}
+
+/// The uncompressed size and the compressed length of a Block, from its
+/// LZMA2 chunk headers and checked against its header.
+/// [`Error::Truncated`] means that the input ends inside the Block.
+fn block_sizes(input: &[u8], hdr: &BlockHeader) -> Result<(u64, usize)> {
+    let (area, cut) = block_area(input, hdr);
+    let (total, comp_len) = match lzma2_sizes(area) {
+        // Like liblzma: running out of the declared Compressed Size is a
+        // data error, running out of input means decoding up to the cut.
+        Err(Error::Truncated) if hdr.compressed_size.is_some() && !cut => {
+            return Err(Error::Data);
+        }
+        r => r?,
+    };
+    if hdr.uncompressed_size.is_some_and(|u| u != total)
+        || hdr.compressed_size.is_some_and(|c| c != comp_len as u64)
+        || total > VLI_MAX
+    {
+        return Err(Error::Data);
+    }
+    Ok((total, comp_len))
+}
+
 /// Decodes one Block (after its header) and appends it to `out`. Returns the
 /// bytes consumed (Compressed Data, Block Padding and Check) and the
 /// Index record.
@@ -103,27 +135,12 @@ pub(crate) fn decode_block(
     check: Check,
     verify: bool,
 ) -> Result<(usize, u64, u64)> {
-    // `cut`: the input ends before the declared end of the Compressed Data.
-    let (area, cut) = match hdr.compressed_size.map(usize::try_from) {
-        Some(Ok(c)) if c <= input.len() => (&input[..c], false),
-        Some(_) => (input, true),
-        None => (input, false),
-    };
-    let (total, comp_len) = match lzma2_sizes(area) {
-        // Like liblzma: running out of the declared Compressed Size is a
-        // data error, running out of input means decoding up to the cut.
-        Err(Error::Truncated) if hdr.compressed_size.is_some() && !cut => {
-            return Err(Error::Data);
+    let (total, comp_len) = match block_sizes(input, hdr) {
+        Err(Error::Truncated) => {
+            return Err(truncated_block_error(block_area(input, hdr).0, hdr));
         }
-        Err(Error::Truncated) => return Err(truncated_block_error(area, hdr)),
         r => r?,
     };
-    if hdr.uncompressed_size.is_some_and(|u| u != total)
-        || hdr.compressed_size.is_some_and(|c| c != comp_len as u64)
-        || total > VLI_MAX
-    {
-        return Err(Error::Data);
-    }
     let start = out.len();
     let target = usize::try_from(total)
         .ok()
@@ -133,18 +150,62 @@ pub(crate) fn decode_block(
     out.reserve(total.min(comp_len.saturating_mul(MAX_RATIO) as u64) as usize + DICT_EXTRA);
     crate::hugepage::hint_spare(out);
 
-    let Some(&Filter::Lzma2 { dict_size }) = hdr.filters.last() else {
-        unreachable!("validated chain")
-    };
-    let mut dict = Dict::new_flat(core::mem::take(out), start, dict_size);
+    let mut dict = Dict::new_flat(core::mem::take(out), start, lzma2_dict(hdr));
     let check_kind = if verify { check } else { Check::None };
-    let r = decode_flat(&mut dict, &area[..comp_len], hdr, start, target, check_kind);
+    let r = decode_flat(
+        &mut dict,
+        &input[..comp_len],
+        hdr,
+        start,
+        target,
+        check_kind,
+    );
     // The caller's buffer goes back on every path, errors included.
     *out = dict.into_buf();
     out.truncate(if r.is_ok() { target } else { start });
-    let cs = r?;
+    let (pos, unpadded) = finish_block(input, comp_len, hdr, check, r?)?;
+    Ok((pos, unpadded, total))
+}
 
-    // Block Padding and Check
+/// [`decode_block`] into the start of `out`, which must have room for the
+/// Block. Nothing after the Block is written. The errors only say that the
+/// Block didn't decode: the caller finds the exact one.
+fn decode_block_to_slice(
+    input: &[u8],
+    out: &mut [u8],
+    hdr: &BlockHeader,
+    check: Check,
+    verify: bool,
+) -> Result<(usize, u64, u64)> {
+    let (total, comp_len) = block_sizes(input, hdr)?;
+    let out = usize::try_from(total)
+        .ok()
+        .and_then(|t| out.get_mut(..t))
+        .ok_or(Error::BufferTooSmall)?;
+    let target = out.len();
+    let mut dict = Dict::new_flat(out, 0, lzma2_dict(hdr));
+    let check_kind = if verify { check } else { Check::None };
+    let cs = decode_flat(&mut dict, &input[..comp_len], hdr, 0, target, check_kind)?;
+    let (pos, unpadded) = finish_block(input, comp_len, hdr, check, cs)?;
+    Ok((pos, unpadded, total))
+}
+
+fn lzma2_dict(hdr: &BlockHeader) -> u32 {
+    let Some(&Filter::Lzma2 { dict_size }) = hdr.filters.last() else {
+        unreachable!("validated chain")
+    };
+    dict_size
+}
+
+/// Checks the Block Padding and the Check after the Compressed Data.
+/// Returns the bytes consumed and the Unpadded Size.
+fn finish_block(
+    input: &[u8],
+    comp_len: usize,
+    hdr: &BlockHeader,
+    check: Check,
+    cs: CheckState,
+) -> Result<(usize, u64)> {
     let mut pos = comp_len;
     let pad = (4 - comp_len % 4) % 4;
     if take(input, &mut pos, pad)?.iter().any(|&b| b != 0) {
@@ -160,13 +221,13 @@ pub(crate) fn decode_block(
     if unpadded > UNPADDED_SIZE_MAX {
         return Err(Error::Data);
     }
-    Ok((pos, unpadded, total))
+    Ok((pos, unpadded))
 }
 
 /// The decode loop of [`decode_block`]: decodes `comp` into the flat
 /// dictionary up to `target`. Returns the check state over the output.
-fn decode_flat(
-    dict: &mut Dict,
+fn decode_flat<B: DictBuf>(
+    dict: &mut Dict<B>,
     comp: &[u8],
     hdr: &BlockHeader,
     start: usize,
@@ -180,15 +241,8 @@ fn decode_flat(
     let mut ip = 0;
     let mut checked = start;
     loop {
-        let lim = (dict.pos + STEP).min(target);
-        // Grow by doubling. Uncompressed chunks are appended, and the LZMA
-        // decoder zero-fills only up to the limit it decodes to.
-        let cap = dict.buf.capacity();
-        if cap < lim + DICT_EXTRA {
-            let want = lim.max(cap.saturating_mul(2).min(target)) + DICT_EXTRA;
-            dict.buf.reserve(want - dict.buf.len());
-            crate::hugepage::hint_spare(&mut dict.buf);
-        }
+        let lim = dict.buf.next_limit(dict.pos, (dict.pos + STEP).min(target));
+        dict.buf.grow(lim, target);
         dict.limit = lim;
         let before = (ip, dict.pos);
         let (used, progress) = lz.code(dict, &comp[ip..])?;
@@ -239,14 +293,39 @@ pub(crate) fn decompress_into(
     out: &mut Vec<u8>,
 ) -> Result<()> {
     let start = out.len();
-    let r = decompress_append(input, opts, out);
+    let r = decode_streams(input, opts, |input, hdr, check| {
+        decode_block(input, out, hdr, check, !opts.ignore_check)
+    });
     if r.is_err() {
         out.truncate(start);
     }
     r
 }
 
-fn decompress_append(input: &[u8], opts: &DecoderOptions, out: &mut Vec<u8>) -> Result<()> {
+/// [`decompress`] into the start of `out`; returns the size. The errors only
+/// say that it didn't work (or that the data doesn't fit): the caller finds
+/// the exact one with the streaming decoder.
+pub(crate) fn decompress_to_slice(
+    input: &[u8],
+    opts: &DecoderOptions,
+    out: &mut [u8],
+) -> Result<usize> {
+    let mut op = 0;
+    decode_streams(input, opts, |input, hdr, check| {
+        let r = decode_block_to_slice(input, &mut out[op..], hdr, check, !opts.ignore_check)?;
+        op += r.2 as usize;
+        Ok(r)
+    })?;
+    Ok(op)
+}
+
+/// Walks the Streams of a file. `block` decodes a Block from the input after
+/// its header, like [`decode_block`].
+fn decode_streams(
+    input: &[u8],
+    opts: &DecoderOptions,
+    mut block: impl FnMut(&[u8], &BlockHeader, Check) -> Result<(usize, u64, u64)>,
+) -> Result<()> {
     let mut pos = 0;
     let mut first = true;
     loop {
@@ -272,8 +351,7 @@ fn decompress_append(input: &[u8], opts: &DecoderOptions, out: &mut Vec<u8>) -> 
             if mem > opts.memlimit {
                 return Err(Error::MemLimit);
             }
-            let (used, unpadded, uncompressed) =
-                decode_block(&input[pos..], out, &hdr, check, !opts.ignore_check)?;
+            let (used, unpadded, uncompressed) = block(&input[pos..], &hdr, check)?;
             pos += used;
             blocks.add(unpadded, uncompressed)?;
         }
@@ -314,14 +392,14 @@ fn decompress_append(input: &[u8], opts: &DecoderOptions, out: &mut Vec<u8>) -> 
     Ok(())
 }
 
-/// Decodes one Block of a parsed file into `out` (cleared first), which must
-/// match its Index record.
+/// Decodes one Block of a parsed file into `out`, which has the size from its
+/// Index record. The Block must match that record.
 #[cfg(feature = "std")]
 fn decode_entry(
     input: &[u8],
     b: &crate::seek::BlockEntry,
     opts: &DecoderOptions,
-    out: &mut Vec<u8>,
+    out: &mut [u8],
 ) -> Result<()> {
     let start = usize::try_from(b.compressed_offset).map_err(|_| Error::Data)?;
     let end = usize::try_from(b.compressed_offset + b.unpadded_size.next_multiple_of(4))
@@ -336,9 +414,8 @@ fn decode_entry(
     if mem > opts.memlimit {
         return Err(Error::MemLimit);
     }
-    out.clear();
     let (used, unpadded, uncompressed) =
-        decode_block(&block[size..], out, &hdr, b.check, !opts.ignore_check)?;
+        decode_block_to_slice(&block[size..], out, &hdr, b.check, !opts.ignore_check)?;
     if size + used != block.len()
         || unpadded != b.unpadded_size
         || uncompressed != b.uncompressed_size
@@ -359,42 +436,31 @@ pub(crate) fn decompress_threads(input: &[u8], opts: &DecoderOptions) -> Result<
     Ok(out)
 }
 
-/// [`decompress_threads`], appending to `out` like [`decompress_into`].
+/// The Blocks of a file to decode in parallel and the number of threads, or
+/// `None` to decode on one thread.
 #[cfg(feature = "std")]
-pub(crate) fn decompress_threads_into(
+fn parallel_plan(
     input: &[u8],
     opts: &DecoderOptions,
-    out: &mut Vec<u8>,
-) -> Result<()> {
-    use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::sync::Mutex;
-
-    if opts.threads > super::mt::THREADS_MAX {
-        return Err(Error::Options);
-    }
+) -> Option<(Vec<crate::seek::BlockEntry>, usize)> {
     let threads = super::mt::thread_count(opts.threads);
     if threads < 2 || !opts.concatenated {
-        return decompress_into(input, opts, out);
+        return None;
     }
-    let Ok(blocks) = crate::seek::parse_slice(input, opts) else {
-        return decompress_into(input, opts, out);
-    };
-    if blocks.len() < 2 {
-        return decompress_into(input, opts, out);
-    }
-
+    let blocks = crate::seek::parse_slice(input, opts).ok()?;
     // The sizes come from the Index, before any Block is verified. Leave
     // implausible ones to the single-threaded decoder, which allocates as
-    // it decodes, and so does an allocation that fails.
-    if !blocks
-        .iter()
-        .all(|b| plausible_block(b.unpadded_size, b.uncompressed_size))
+    // it decodes.
+    if blocks.len() < 2
+        || !blocks
+            .iter()
+            .all(|b| plausible_block(b.unpadded_size, b.uncompressed_size))
     {
-        return decompress_into(input, opts, out);
+        return None;
     }
-    // Each worker decodes a Block into its own buffer before copying it
-    // out: as many workers as fit in memlimit_threading (and memlimit),
-    // and one thread if that's one.
+    // As in the streaming decoder, the Blocks being decoded count towards
+    // memlimit_threading (and memlimit): as many workers as fit, and one
+    // thread if that's one.
     let largest = blocks
         .iter()
         .map(|b| b.uncompressed_size)
@@ -403,58 +469,44 @@ pub(crate) fn decompress_threads_into(
     let room = opts.memlimit_threading.min(opts.memlimit);
     let fit = usize::try_from(room / largest.max(1)).unwrap_or(usize::MAX);
     let threads = threads.min(fit);
-    if threads < 2 {
-        return decompress_into(input, opts, out);
-    }
-    let total = blocks
-        .last()
-        .map_or(0, |b| b.uncompressed_offset + b.uncompressed_size);
-    let base = out.len();
-    let Some(total) = usize::try_from(total).ok().filter(|t| {
-        base.checked_add(*t)
-            .is_some_and(|n| n <= isize::MAX as usize)
-    }) else {
-        return decompress_into(input, opts, out);
-    };
+    (threads >= 2).then_some((blocks, threads))
+}
 
-    // The output is allocated once and split into one slice per Block. Each
-    // worker decodes into its own reused buffer and copies into the slice,
-    // so there are no per-Block allocations and no serial concatenation.
-    if base == 0 && out.capacity() < total {
-        // Fresh zeroed pages: the workers fault them in in parallel.
-        match crate::lzma::dict::zeroed(total) {
-            Ok(v) => *out = v,
-            Err(_) => return decompress_into(input, opts, out),
-        }
-    } else {
-        if out.try_reserve(total).is_err() {
-            return decompress_into(input, opts, out);
-        }
-        out.resize(base + total, 0);
-    }
+/// Decodes `blocks` in parallel into `out`, which has exactly their size.
+/// Each worker decodes straight into the Block's part of `out`. Returns
+/// whether everything decoded.
+#[cfg(feature = "std")]
+fn decode_parallel(
+    input: &[u8],
+    opts: &DecoderOptions,
+    blocks: &[crate::seek::BlockEntry],
+    threads: usize,
+    out: &mut [u8],
+) -> bool {
+    use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Mutex;
+
     let mut slots = Vec::with_capacity(blocks.len());
-    let mut rest = &mut out[base..];
-    for b in &blocks {
+    let mut rest = out;
+    for b in blocks {
         let (slot, r) = rest.split_at_mut(b.uncompressed_size as usize);
         slots.push(Mutex::new(slot));
         rest = r;
     }
-
     let next = AtomicUsize::new(0);
     let failed = AtomicBool::new(false);
     let spawned = std::thread::scope(|s| {
         let mut spawned = 0;
         for _ in 0..threads.min(blocks.len()) {
             let r = std::thread::Builder::new().spawn_scoped(s, || {
-                let mut scratch = Vec::new();
                 loop {
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     if i >= blocks.len() || failed.load(Ordering::Relaxed) {
                         break;
                     }
-                    match decode_entry(input, &blocks[i], opts, &mut scratch) {
-                        Ok(()) => slots[i].lock().unwrap().copy_from_slice(&scratch),
-                        Err(_) => failed.store(true, Ordering::Relaxed),
+                    let mut slot = slots[i].lock().unwrap();
+                    if decode_entry(input, &blocks[i], opts, &mut slot).is_err() {
+                        failed.store(true, Ordering::Relaxed);
                     }
                 }
             });
@@ -467,12 +519,80 @@ pub(crate) fn decompress_threads_into(
         }
         spawned
     });
-    if spawned == 0 || failed.load(Ordering::Relaxed) {
+    spawned > 0 && !failed.load(Ordering::Relaxed)
+}
+
+/// [`decompress_to_slice`] with threads.
+#[cfg(feature = "std")]
+pub(crate) fn decompress_threads_to_slice(
+    input: &[u8],
+    opts: &DecoderOptions,
+    out: &mut [u8],
+) -> Result<usize> {
+    if opts.threads > super::mt::THREADS_MAX {
+        return Err(Error::Options);
+    }
+    let Some((blocks, threads)) = parallel_plan(input, opts) else {
+        return decompress_to_slice(input, opts, out);
+    };
+    let total = blocks
+        .last()
+        .map_or(0, |b| b.uncompressed_offset + b.uncompressed_size);
+    let out = usize::try_from(total)
+        .ok()
+        .and_then(|t| out.get_mut(..t))
+        .ok_or(Error::BufferTooSmall)?;
+    if decode_parallel(input, opts, &blocks, threads, out) {
+        Ok(out.len())
+    } else {
+        Err(Error::Data)
+    }
+}
+
+/// [`decompress_threads`], appending to `out` like [`decompress_into`].
+#[cfg(feature = "std")]
+pub(crate) fn decompress_threads_into(
+    input: &[u8],
+    opts: &DecoderOptions,
+    out: &mut Vec<u8>,
+) -> Result<()> {
+    if opts.threads > super::mt::THREADS_MAX {
+        return Err(Error::Options);
+    }
+    let Some((blocks, threads)) = parallel_plan(input, opts) else {
+        return decompress_into(input, opts, out);
+    };
+    let total = blocks
+        .last()
+        .map_or(0, |b| b.uncompressed_offset + b.uncompressed_size);
+    let base = out.len();
+    let Some(total) = usize::try_from(total).ok().filter(|t| {
+        base.checked_add(*t)
+            .is_some_and(|n| n <= isize::MAX as usize)
+    }) else {
+        return decompress_into(input, opts, out);
+    };
+
+    // The output is allocated once, so there are no per-Block allocations and
+    // no serial concatenation. If that fails, the single-threaded decoder
+    // allocates as it decodes.
+    if base == 0 && out.capacity() < total {
+        // Fresh zeroed pages: the workers fault them in in parallel.
+        match crate::lzma::dict::zeroed(total) {
+            Ok(v) => *out = v,
+            Err(_) => return decompress_into(input, opts, out),
+        }
+    } else {
+        if out.try_reserve(total).is_err() {
+            return decompress_into(input, opts, out);
+        }
+        out.resize(base + total, 0);
+    }
+    if !decode_parallel(input, opts, &blocks, threads, &mut out[base..]) {
         // Report exactly what the single-threaded decoder reports.
         out.truncate(base);
         return decompress_into(input, opts, out);
     }
-    drop(slots);
     Ok(())
 }
 

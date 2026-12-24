@@ -215,3 +215,126 @@ fn slices_with_options() {
         Err(Error::Data)
     );
 }
+
+/// `decompress_to_slice` against the streaming decoder: the same bytes or
+/// the same error, and nothing written after the data.
+fn check_slice(packed: &[u8], opts: DecoderOptions, name: &str) {
+    use xz_native::{Error, decompress_with_options_to_slice};
+    const CANARY: u8 = 0xA5;
+    let expected = xz_native::__private::decompress_streaming(packed, opts.threads(1));
+    let size = expected.as_ref().map_or(1 << 20, Vec::len);
+    for threads in [1, 3] {
+        for extra in [0, 1, 31, 32, 33, 1000] {
+            let mut out = vec![CANARY; size + extra];
+            let r = decompress_with_options_to_slice(packed, opts.threads(threads), &mut out);
+            assert_eq!(
+                r,
+                expected.as_ref().map(Vec::len).map_err(|&e| e),
+                "{name} threads={threads} extra={extra}"
+            );
+            if let Ok(data) = &expected {
+                assert!(out[..size] == data[..], "{name} threads={threads}");
+                assert!(
+                    out[size..].iter().all(|&b| b == CANARY),
+                    "{name} threads={threads} extra={extra}: wrote past the data"
+                );
+            }
+            if expected.is_err() {
+                break;
+            }
+        }
+        if expected.is_ok() && size > 0 {
+            for short in [size - 1, size / 2, 0] {
+                let mut out = vec![0; short];
+                assert_eq!(
+                    decompress_with_options_to_slice(packed, opts.threads(threads), &mut out),
+                    Err(Error::BufferTooSmall),
+                    "{name} threads={threads} short={short}"
+                );
+            }
+        }
+    }
+}
+
+/// Small sizes put the whole output in the last bytes of the slice, where
+/// the decoder has no room to over-copy; a match can end anywhere in them.
+#[test]
+fn slice_matches_streaming() {
+    for (name, data) in corpus() {
+        let opts = xz_native::EncoderOptions::preset(1).unwrap();
+        for block_size in [0, 65_536] {
+            let opts = opts.clone().block_size(block_size);
+            let packed = xz_native::compress_with_options(&data, &opts).unwrap();
+            check_slice(&packed, DecoderOptions::default(), &name);
+        }
+    }
+    for len in 0..100usize {
+        for period in [1, 5, 40] {
+            let data: Vec<u8> = (0..len).map(|i| (i % period) as u8 ^ 0x5A).collect();
+            let packed = xz_native::compress(&data, 6).unwrap();
+            check_slice(
+                &packed,
+                DecoderOptions::default(),
+                &format!("len={len} period={period}"),
+            );
+        }
+    }
+}
+
+/// Filters rewrite the slice in place once LZMA2 is done with it.
+#[test]
+fn slice_with_filters() {
+    let (_, data) = corpus()
+        .into_iter()
+        .find(|(n, _)| n == "binary-500k")
+        .unwrap();
+    for args in [
+        &["-zc", "--delta=dist=4", "--lzma2=preset=1"][..],
+        &["-zc", "--x86", "--lzma2=preset=1"],
+        &["-zc", "--block-size=70001", "--x86", "--lzma2=preset=1"],
+        &[
+            "-zc",
+            "-T2",
+            "--block-size=70001",
+            "--x86",
+            "--delta",
+            "--lzma2=preset=1",
+        ],
+    ] {
+        let Some(packed) = xz(args, &data) else {
+            return;
+        };
+        check_slice(&packed, DecoderOptions::default(), &format!("{args:?}"));
+    }
+}
+
+/// Corrupt and cut input: the error is the streaming decoder's.
+#[test]
+fn slice_errors_match_streaming() {
+    let mut r = Rng(0xBAD5EED);
+    let mut data = b"errors must not depend on the path ".repeat(3000);
+    data.extend((0..40_000).map(|_| r.next() as u8));
+    let opts = xz_native::EncoderOptions::preset(1)
+        .unwrap()
+        .block_size(50_000);
+    let packed = xz_native::compress_with_options(&data, &opts).unwrap();
+    for i in 0..400 {
+        let mut bad = packed.clone();
+        let at = r.below(bad.len() as u64) as usize;
+        if i % 4 == 0 {
+            bad.truncate(at);
+        } else {
+            bad[at] ^= 1 << r.below(8);
+        }
+        check_slice(
+            &bad,
+            DecoderOptions::default(),
+            &format!("case {i} at {at}"),
+        );
+    }
+    check_slice(
+        &packed,
+        DecoderOptions::default().memlimit(1000),
+        "memlimit",
+    );
+}

@@ -8,6 +8,7 @@
 use crate::error::{Error, Result};
 use alloc::vec;
 use alloc::vec::Vec;
+use core::ops::DerefMut;
 
 /// Longest LZMA match (273) rounded up to a multiple of 32.
 pub(crate) const REPEAT_MAX: usize = 288;
@@ -35,9 +36,77 @@ pub(crate) fn zeroed(len: usize) -> Result<Vec<u8>> {
     Ok(v)
 }
 
+/// Storage of a [`Dict`]: a `Vec`, or for a flat dictionary also the slice
+/// that the caller wants the output in, which can't grow.
+pub(crate) trait DictBuf: DerefMut<Target = [u8]> {
+    /// Makes room for decoding up to `limit` (plus [`EXTRA`]), out of
+    /// `target` bytes in the end.
+    fn grow(&mut self, limit: usize, target: usize);
+    /// Appends bytes after the end.
+    fn append(&mut self, data: &[u8]);
+    /// Zero-fills up to `len`, if the storage can grow.
+    fn zero_to(&mut self, len: usize);
+    /// The limit to decode to next, from `pos` towards `limit`.
+    fn next_limit(&self, pos: usize, limit: usize) -> usize;
+}
+
+impl DictBuf for Vec<u8> {
+    /// Grows by doubling. Uncompressed chunks are appended, and the LZMA
+    /// decoder zero-fills only up to the limit it decodes to.
+    #[inline]
+    fn grow(&mut self, limit: usize, target: usize) {
+        let cap = self.capacity();
+        if cap < limit + EXTRA {
+            let want = limit.max(cap.saturating_mul(2).min(target)) + EXTRA;
+            self.reserve(want - self.len());
+            crate::hugepage::hint_spare(self);
+        }
+    }
+
+    #[inline]
+    fn append(&mut self, data: &[u8]) {
+        self.extend_from_slice(data);
+    }
+
+    #[inline]
+    fn zero_to(&mut self, len: usize) {
+        if self.len() < len {
+            self.resize(len, 0);
+        }
+    }
+
+    #[inline]
+    fn next_limit(&self, _pos: usize, limit: usize) -> usize {
+        limit
+    }
+}
+
+impl DictBuf for &mut [u8] {
+    #[inline]
+    fn grow(&mut self, limit: usize, _target: usize) {
+        debug_assert!(limit <= self.len());
+    }
+
+    #[inline]
+    fn append(&mut self, data: &[u8]) {
+        debug_assert!(data.is_empty());
+    }
+
+    #[inline]
+    fn zero_to(&mut self, _len: usize) {}
+
+    /// Stops [`EXTRA`] bytes before the end first, as the fast decoding loop
+    /// needs that slack; the checked path decodes the rest.
+    #[inline]
+    fn next_limit(&self, pos: usize, limit: usize) -> usize {
+        let fast = self.len().saturating_sub(EXTRA);
+        if pos < fast { limit.min(fast) } else { limit }
+    }
+}
+
 #[derive(Debug)]
-pub(crate) struct Dict {
-    pub(crate) buf: Vec<u8>,
+pub(crate) struct Dict<B = Vec<u8>> {
+    pub(crate) buf: B,
     /// Next write position.
     pub(crate) pos: usize,
     /// Write limit for the current decode call.
@@ -57,19 +126,21 @@ pub(crate) struct Dict {
     zero_prev: usize,
     /// Flat mode: `buf` is the output itself and never wraps. Its length
     /// can be anything from `pos` up: [`Dict::write`] appends and
-    /// [`Dict::init_to_limit`] zero-fills for the LZMA decoder.
+    /// [`Dict::init_to_limit`] zero-fills for the LZMA decoder. A slice has
+    /// its final length from the start.
     flat: bool,
 }
 
-impl Dict {
-    fn rounded(dict_size: u32) -> u64 {
-        (dict_size.max(4096) as u64).next_multiple_of(16)
-    }
+/// The dictionary size, rounded like liblzma.
+fn rounded(dict_size: u32) -> u64 {
+    (dict_size.max(4096) as u64).next_multiple_of(16)
+}
 
+impl Dict {
     /// Fails with [`Error::MemLimit`] when the buffer doesn't fit in the
     /// address space or can't be allocated (liblzma's `LZMA_MEM_ERROR`).
     pub(crate) fn new(dict_size: u32) -> Result<Self> {
-        let cap = usize::try_from(Self::rounded(dict_size)).map_err(|_| Error::MemLimit)?;
+        let cap = usize::try_from(rounded(dict_size)).map_err(|_| Error::MemLimit)?;
         let size = cap.checked_add(2 * REPEAT_MAX).ok_or(Error::MemLimit)?;
         let len = size.checked_add(EXTRA).ok_or(Error::MemLimit)?;
         let mut d = Self {
@@ -87,19 +158,21 @@ impl Dict {
         d.reset();
         Ok(d)
     }
+}
 
+impl<B: DictBuf> Dict<B> {
     /// A dictionary that decodes straight into `buf`, starting at `start`
     /// (an LZMA2 dictionary reset point). The caller grows `buf` and sets
     /// `limit` before each decode call. Matches reach back at most
     /// `dict_size` bytes (rounded like [`Dict::new`]), as in a ring
     /// dictionary of that size.
-    pub(crate) fn new_flat(buf: Vec<u8>, start: usize, dict_size: u32) -> Self {
+    pub(crate) fn new_flat(buf: B, start: usize, dict_size: u32) -> Self {
         Self {
             buf,
             pos: start,
             limit: start,
             size: usize::MAX,
-            cap: usize::try_from(Self::rounded(dict_size)).unwrap_or(usize::MAX),
+            cap: usize::try_from(rounded(dict_size)).unwrap_or(usize::MAX),
             has_wrapped: false,
             need_reset: false,
             base: start,
@@ -109,7 +182,7 @@ impl Dict {
     }
 
     /// Returns the buffer of a flat dictionary.
-    pub(crate) fn into_buf(self) -> Vec<u8> {
+    pub(crate) fn into_buf(self) -> B {
         self.buf
     }
 
@@ -239,19 +312,17 @@ impl Dict {
         // of zero-filling it first, so each byte is written once.
         let init = self.buf.len().clamp(self.pos, self.pos + n) - self.pos;
         self.buf[self.pos..self.pos + init].copy_from_slice(&data[..init]);
-        self.buf.extend_from_slice(&data[init..n]);
+        self.buf.append(&data[init..n]);
         self.pos += n;
         n
     }
 
     /// Makes `buf[pos..limit + EXTRA]` writable for the LZMA decoder (only a
-    /// flat buffer can be shorter): the slack lets [`Dict::repeat`] over-copy
+    /// flat buffer can be shorter, and near the end of a slice it stays so): the slack lets [`Dict::repeat`] over-copy
     /// up to the limit. The flat caller truncates the output afterwards.
     #[inline]
     pub(crate) fn init_to_limit(&mut self) {
-        if self.buf.len() < self.limit + EXTRA {
-            self.buf.resize(self.limit + EXTRA, 0);
-        }
+        self.buf.zero_to(self.limit + EXTRA);
     }
 }
 

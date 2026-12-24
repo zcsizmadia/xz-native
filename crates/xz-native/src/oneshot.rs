@@ -199,8 +199,8 @@ pub fn compress_with_options_to_slice(
 
 /// Like [`decompress`], but writes into `out` and returns the size, or
 /// [`Error::BufferTooSmall`] if the data doesn't fit (liblzma's
-/// `lzma_stream_buffer_decode()`). No allocation beyond the decoder's
-/// own state.
+/// `lzma_stream_buffer_decode()`). It decodes straight into `out`, without
+/// allocating a dictionary. On error, the contents of `out` are unspecified.
 ///
 /// ```
 /// let packed = xz_native::compress(b"into a fixed buffer", 6)?;
@@ -228,6 +228,19 @@ pub fn decompress_with_options_to_slice(
     opts: DecoderOptions,
     out: &mut [u8],
 ) -> Result<usize> {
+    #[cfg(feature = "std")]
+    let r = if opts.threads != 1 {
+        crate::xz::flat::decompress_threads_to_slice(input, &opts, out)
+    } else {
+        crate::xz::flat::decompress_to_slice(input, &opts, out)
+    };
+    #[cfg(not(feature = "std"))]
+    let r = crate::xz::flat::decompress_to_slice(input, &opts, out);
+    if let Ok(n) = r {
+        return Ok(n);
+    }
+    // Something is wrong, or the data doesn't fit. Decode again with the
+    // streaming decoder: it finds which of the two comes first.
     let mut dec = XzDecoder::with_options(opts);
     let (mut ip, mut op) = (0, 0);
     // Once `out` is full, the rest of the stream (end of the LZMA2 data,

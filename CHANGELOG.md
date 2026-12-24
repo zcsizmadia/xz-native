@@ -16,6 +16,15 @@ Stability section. Before 1.0, a minor version could change the API.
   are 11-32% faster at presets 6-9e and random data 2.2-2.7x; presets 0-3
   gain 0-12% on text and binary and 24-56% on random data. The output is
   unchanged (#233).
+- `decompress_to_slice` decodes straight into the slice instead of through
+  the streaming decoder: about 6x faster on incompressible data, and with 8
+  threads 6-8x on multi-Block files, including those without sizes in their
+  Block Headers. It no longer allocates a dictionary. The results and errors
+  are unchanged. On error, the contents of the slice are unspecified, and a
+  slice that is too small can take up to twice as long to be reported.
+- `decompress_into` and `decompress` with threads decode each Block in place,
+  without a buffer per thread and a copy: 1.2-1.3x faster on
+  incompressible data with 8 threads.
 
 ## [1.3.1+xz.5.8.5]
 

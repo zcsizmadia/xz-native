@@ -1,7 +1,7 @@
 //! LZMA2 chunk parser (liblzma `lzma2_decoder.c`).
 
 use super::decoder::{LzmaDecoder, Progress};
-use super::dict::Dict;
+use super::dict::{Dict, DictBuf};
 use super::{LzCodec, LzmaProps};
 use crate::error::{Error, Result};
 
@@ -60,7 +60,7 @@ impl Lzma2Decoder {
 }
 
 impl LzCodec for Lzma2Decoder {
-    fn code(&mut self, dict: &mut Dict, inp: &[u8]) -> Result<(usize, Progress)> {
+    fn code<B: DictBuf>(&mut self, dict: &mut Dict<B>, inp: &[u8]) -> Result<(usize, Progress)> {
         let mut ip = 0;
         while ip < inp.len() || self.seq == Seq::Lzma {
             match self.seq {
