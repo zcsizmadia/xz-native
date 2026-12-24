@@ -147,6 +147,15 @@ third_party/xz/     xz 5.8.5 source (reference only)
   Calls block only when no worker or queue slot is free. Workers check a
   stop flag every 64 KiB of input, so dropping the encoder joins them
   promptly; errors and panics in workers reach the caller.
+- **Match finder thread** (`EncoderOptions::match_finder_thread`, std only,
+  off by default; `lzma/mf_thread.rs`). For one-shot input that makes one
+  Block, a second thread takes the match finder's tables, fills its own
+  window through its own copy of the filters and searches every position; the
+  encoder gets the matches in batches through a bounded channel and is
+  otherwise unchanged. A binary tree is updated the same way by a search and
+  a skip, so the output is the same. Hash chains (presets 0-3) are left out:
+  skipping is much cheaper than searching there. liblzma has no such option
+  (proposed in tukaani-project/xz#263; Lzma.Net has it).
 - **`unsafe`:** denied workspace-wide, except the SIMD modules (intrinsics,
   unaligned loads), the x86-64 range-decoder assembly ported from liblzma
   (`lzma/x86_asm.rs`, `core::arch::asm!`, baseline x86-64 only), a few

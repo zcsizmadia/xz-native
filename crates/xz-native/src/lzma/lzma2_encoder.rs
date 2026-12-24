@@ -44,7 +44,7 @@ impl<C: LzCodecEnc> LzEncoder<C> {
     ) -> Result<bool> {
         while *out_pos < out.len() && (*in_pos < inp.len() || action != MfAction::Run) {
             if self.mf.action == MfAction::Run && self.mf.read_pos >= self.mf.read_limit {
-                self.fill_window(inp, in_pos, action)?;
+                self.mf.fill_window(&mut self.chain, inp, in_pos, action)?;
             }
             if self.codec.code(&mut self.mf, out, out_pos)? {
                 self.mf.action = MfAction::Run;
@@ -52,26 +52,6 @@ impl<C: LzCodecEnc> LzEncoder<C> {
             }
         }
         Ok(false)
-    }
-
-    /// `fill_window()`.
-    fn fill_window(&mut self, inp: &[u8], in_pos: &mut usize, action: MfAction) -> Result<()> {
-        debug_assert!(self.mf.read_pos <= self.mf.write_pos);
-        if self.mf.needs_move() {
-            self.mf.move_window();
-        }
-        let size = self.mf.size() as usize;
-        let wp = self.mf.write_pos as usize;
-        let (used, written, end) = self.chain.code(
-            &inp[*in_pos..],
-            &mut self.mf.buf[wp..size],
-            action != MfAction::Run,
-            action == MfAction::SyncFlush,
-        )?;
-        *in_pos += used;
-        self.mf.write_pos += written as u32;
-        self.mf.after_fill(end, action);
-        Ok(())
     }
 }
 
@@ -576,7 +556,9 @@ mod tests {
             };
             let mut lz = Lzma2Encoder::new_lz(&o, &[]).unwrap();
             let mut ip = 0;
-            lz.fill_window(&input, &mut ip, MfAction::Finish).unwrap();
+            lz.mf
+                .fill_window(&mut lz.chain, &input, &mut ip, MfAction::Finish)
+                .unwrap();
             assert_eq!(ip, input.len());
             lz.mf.skip(input.len() as u32);
             assert_eq!(lz.mf.unencoded() as usize, input.len());

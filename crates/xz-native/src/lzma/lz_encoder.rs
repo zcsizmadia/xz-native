@@ -7,6 +7,7 @@
 
 use crate::check::crc32::TABLE as CRC32_TABLE;
 use crate::error::{Error, Result};
+use crate::filter::ChainEncoder;
 use crate::options::{DICT_SIZE_MAX, DICT_SIZE_MIN, MatchFinder};
 use alloc::vec;
 use alloc::vec::Vec;
@@ -180,7 +181,7 @@ pub(crate) struct Mf {
     pub(crate) write_pos: u32,
     /// Bytes skipped (not hashed) before `read_pos` while flushing.
     pending: u32,
-    kind: MatchFinder,
+    kind: Kind,
     hash: Vec<u32>,
     son: Vec<u32>,
     cyclic_pos: u32,
@@ -190,6 +191,19 @@ pub(crate) struct Mf {
     pub(crate) nice_len: u32,
     pub(crate) match_len_max: u32,
     pub(crate) action: MfAction,
+    /// The matches for [`Kind::Thread`].
+    #[cfg(feature = "std")]
+    feed: super::mf_thread::Feed,
+}
+
+/// Where the matches come from. One enum, so that the thread costs the other
+/// match finders no extra branch.
+#[derive(Debug, Clone, Copy)]
+enum Kind {
+    Finder(MatchFinder),
+    /// `Mf::feed`: a match finder on another thread.
+    #[cfg(feature = "std")]
+    Thread,
 }
 
 /// The sizes `lz_encoder_prepare()` works out for the options.
@@ -300,7 +314,7 @@ impl Mf {
             read_limit: 0,
             write_pos: 0,
             pending: 0,
-            kind: o.mf,
+            kind: Kind::Finder(o.mf),
             hash: vec![0; hs as usize],
             son: vec![0; sons_count as usize],
             cyclic_pos: 0,
@@ -310,6 +324,8 @@ impl Mf {
             nice_len: o.nice_len,
             match_len_max: o.match_len_max,
             action: MfAction::Run,
+            #[cfg(feature = "std")]
+            feed: Default::default(),
         };
         // Before the first write, so the pages are huge from the start.
         crate::hugepage::hint(&mf.buf);
@@ -317,6 +333,25 @@ impl Mf {
         crate::hugepage::hint(&mf.son);
         mf.init_positions();
         Ok(mf)
+    }
+
+    /// Splits off the match finder for another thread: a copy of this fresh
+    /// `Mf` with its own window that takes the tables. This one then gets
+    /// its matches from `feed` and can't be [`reset`](Self::reset).
+    #[cfg(feature = "std")]
+    pub(super) fn split(&mut self, feed: super::mf_thread::Feed) -> Self {
+        debug_assert_eq!(self.write_pos, 0);
+        let finder = Self {
+            buf: vec![0; self.buf.len()],
+            hash: core::mem::take(&mut self.hash),
+            son: core::mem::take(&mut self.son),
+            feed: Default::default(),
+            ..*self
+        };
+        crate::hugepage::hint(&finder.buf);
+        self.kind = Kind::Thread;
+        self.feed = feed;
+        finder
     }
 
     fn init_positions(&mut self) {
@@ -367,11 +402,6 @@ impl Mf {
         self.write_pos - self.read_pos + self.read_ahead
     }
 
-    /// Size of the window.
-    pub(crate) fn size(&self) -> u32 {
-        self.size
-    }
-
     /// `move_window()`: drops data older than `keep_size_before`.
     pub(crate) fn move_window(&mut self) {
         debug_assert!(self.read_pos > self.keep_size_before);
@@ -390,6 +420,31 @@ impl Mf {
     #[inline]
     pub(crate) fn needs_move(&self) -> bool {
         self.read_pos >= self.size - self.keep_size_after
+    }
+
+    /// `fill_window()`: runs input through the filters into the window.
+    pub(super) fn fill_window(
+        &mut self,
+        chain: &mut ChainEncoder,
+        inp: &[u8],
+        in_pos: &mut usize,
+        action: MfAction,
+    ) -> Result<()> {
+        debug_assert!(self.read_pos <= self.write_pos);
+        if self.needs_move() {
+            self.move_window();
+        }
+        let wp = self.write_pos as usize;
+        let (used, written, end) = chain.code(
+            &inp[*in_pos..],
+            &mut self.buf[wp..self.size as usize],
+            action != MfAction::Run,
+            action == MfAction::SyncFlush,
+        )?;
+        *in_pos += used;
+        self.write_pos += written as u32;
+        self.after_fill(end, action);
+        Ok(())
     }
 
     /// The rest of `fill_window()` after new data was written up to
@@ -641,23 +696,43 @@ impl Mf {
     }
 
     #[inline]
-    fn find_raw(&mut self, matches: &mut [Match]) -> u32 {
+    pub(super) fn find_raw(&mut self, matches: &mut [Match]) -> u32 {
         match self.kind {
-            MatchFinder::Hc3 => self.hc3_find(matches),
-            MatchFinder::Hc4 => self.hc4_find(matches),
-            MatchFinder::Bt2 => self.bt2_find(matches),
-            MatchFinder::Bt3 => self.bt3_find(matches),
-            MatchFinder::Bt4 => self.bt4_find(matches),
+            Kind::Finder(MatchFinder::Hc3) => self.hc3_find(matches),
+            Kind::Finder(MatchFinder::Hc4) => self.hc4_find(matches),
+            Kind::Finder(MatchFinder::Bt2) => self.bt2_find(matches),
+            Kind::Finder(MatchFinder::Bt3) => self.bt3_find(matches),
+            Kind::Finder(MatchFinder::Bt4) => self.bt4_find(matches),
+            #[cfg(feature = "std")]
+            Kind::Thread => self.thread_find(matches),
         }
+    }
+
+    /// Out of line, like [`thread_skip`](Self::thread_skip), to keep the
+    /// code of the encoder's loop the same for the other match finders.
+    #[cfg(feature = "std")]
+    #[inline(never)]
+    fn thread_find(&mut self, matches: &mut [Match]) -> u32 {
+        self.read_pos += 1;
+        self.feed.find(matches)
+    }
+
+    #[cfg(feature = "std")]
+    #[inline(never)]
+    fn thread_skip(&mut self, amount: u32) {
+        self.read_pos += amount;
+        self.feed.skip(amount);
     }
 
     fn skip_raw(&mut self, amount: u32) {
         match self.kind {
-            MatchFinder::Hc3 => self.hc3_skip(amount),
-            MatchFinder::Hc4 => self.hc4_skip(amount),
-            MatchFinder::Bt2 => self.bt2_skip(amount),
-            MatchFinder::Bt3 => self.bt3_skip(amount),
-            MatchFinder::Bt4 => self.bt4_skip(amount),
+            Kind::Finder(MatchFinder::Hc3) => self.hc3_skip(amount),
+            Kind::Finder(MatchFinder::Hc4) => self.hc4_skip(amount),
+            Kind::Finder(MatchFinder::Bt2) => self.bt2_skip(amount),
+            Kind::Finder(MatchFinder::Bt3) => self.bt3_skip(amount),
+            Kind::Finder(MatchFinder::Bt4) => self.bt4_skip(amount),
+            #[cfg(feature = "std")]
+            Kind::Thread => self.thread_skip(amount),
         }
     }
 

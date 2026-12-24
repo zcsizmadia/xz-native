@@ -238,6 +238,14 @@ fn check_xz(what: &str, data: &[u8], o: &EncoderOptions) {
     let ours = xz_native::compress_with_options(data, o).unwrap();
     let theirs = liblzma_xz(data, o);
     assert_same(what, &ours, &theirs);
+    // Must not change the output, whether it applies or is ignored.
+    let with_thread = o.clone().match_finder_thread(true);
+    let ours_thread = xz_native::compress_with_options(data, &with_thread).unwrap();
+    assert_same(
+        &format!("{what}, match finder thread"),
+        &ours_thread,
+        &theirs,
+    );
     assert_eq!(
         xz_native::decompress(&ours).unwrap(),
         data,

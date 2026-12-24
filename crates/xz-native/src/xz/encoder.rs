@@ -262,6 +262,33 @@ impl XzEncoder {
         })
     }
 
+    /// Runs `encode` with an encoder for `opts` that is given exactly `data`
+    /// and [`Action::Finish`], with the match finder on another thread if
+    /// [`EncoderOptions::match_finder_thread`] applies.
+    pub(crate) fn one_shot<R>(
+        data: &[u8],
+        opts: &EncoderOptions,
+        encode: impl FnOnce(Self) -> Result<R>,
+    ) -> Result<R> {
+        #[cfg(feature = "std")]
+        if crate::lzma::mf_thread::applies(data.len(), opts) {
+            return std::thread::scope(|s| {
+                let mut enc = Self::with_options(opts.clone())?;
+                if let Inner::Single(e) = &mut enc.inner {
+                    let chain = crate::filter::ChainEncoder::new(&opts.filters);
+                    if !crate::lzma::mf_thread::start(s, &mut e.lz.mf, chain, data) {
+                        enc = Self::with_options(opts.clone())?;
+                    }
+                }
+                // Drops the encoder, so the thread ends even after an error.
+                encode(enc)
+            });
+        }
+        #[cfg(not(feature = "std"))]
+        let _ = data;
+        encode(Self::with_options(opts.clone())?)
+    }
+
     /// Encodes from `input` into `output`. Returns `(input used, output
     /// written, status)`; [`Status::StreamEnd`] means that the stream is
     /// complete ([`Action::Finish`]) or the flush is done.

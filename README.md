@@ -144,6 +144,15 @@ let compressed = xz_native::compress_with_options(&data, &opts)?;
 let writer = xz_native::XzWriter::with_options(std::fs::File::create("out.xz")?, opts)?;
 ```
 
+If the output must stay one Block (like `xz -T1`) or the input is too small
+for several, one-shot compression at presets 4-9 can search for matches on a
+second thread: usually 1.1-1.6x faster, with the same output:
+
+```rust
+let opts = xz_native::EncoderOptions::preset(6)?.match_finder_thread(true);
+let compressed = xz_native::compress_with_options(&data, &opts)?;
+```
+
 Random access to multi-Block files (`xz -T` or `xz --block-size`), decoding
 only the Block that holds the position:
 

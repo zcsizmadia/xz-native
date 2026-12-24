@@ -182,19 +182,20 @@ pub fn compress_with_options_to_slice(
     opts: &EncoderOptions,
     out: &mut [u8],
 ) -> Result<usize> {
-    let mut enc = XzEncoder::with_options(opts.clone())?;
-    let (mut ip, mut op) = (0, 0);
-    loop {
-        let (u, w, s) = enc.encode(&data[ip..], &mut out[op..], Action::Finish)?;
-        ip += u;
-        op += w;
-        if s == Status::StreamEnd {
-            return Ok(op);
+    XzEncoder::one_shot(data, opts, |mut enc| {
+        let (mut ip, mut op) = (0, 0);
+        loop {
+            let (u, w, s) = enc.encode(&data[ip..], &mut out[op..], Action::Finish)?;
+            ip += u;
+            op += w;
+            if s == Status::StreamEnd {
+                return Ok(op);
+            }
+            if op == out.len() {
+                return Err(crate::Error::BufferTooSmall);
+            }
         }
-        if op == out.len() {
-            return Err(crate::Error::BufferTooSmall);
-        }
-    }
+    })
 }
 
 /// Like [`decompress`], but writes into `out` and returns the size, or
@@ -340,8 +341,9 @@ pub fn compress_with_options(data: &[u8], opts: &EncoderOptions) -> Result<Vec<u
     if opts.is_multithreaded() {
         return crate::xz::mt_encoder::compress(data, opts);
     }
-    let mut enc = XzEncoder::with_options(opts.clone())?;
-    encode_all(data, |i, o| enc.encode(i, o, Action::Finish))
+    XzEncoder::one_shot(data, opts, |mut enc| {
+        encode_all(data, |i, o| enc.encode(i, o, Action::Finish))
+    })
 }
 
 /// Compresses `data` to legacy .lzma with a preset, like
