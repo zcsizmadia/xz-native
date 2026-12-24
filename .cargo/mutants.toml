@@ -37,6 +37,9 @@ exclude_re = [
     # decoder runs and gives the same result.
     'seek\.rs:.*: replace parse_slice -> ',
     'xz/flat\.rs:.* in (decompress_threads_into|decode_entry)$',
+    # `spawned` is 0 only when the OS refuses every thread, which a test can't
+    # force; the single-threaded decoder runs then.
+    'xz/flat\.rs:.*: replace > with >= in decode_parallel$',
     # Streaming BCJ decoder stage: the comparisons choose between copying
     # held-back bytes or decoding straight into the output, or copy zero
     # bytes (`pos` is 0 where `filtered - pos` is taken); every choice gives
