@@ -9,14 +9,23 @@ Stability section. Before 1.0, a minor version could change the API.
 
 ## [Unreleased]
 
+## [1.4.0+xz.5.8.5]
+
+Still compatible with xz/liblzma 5.8.5. One-shot compression can use a
+second thread for one Block, compression on AArch64 is faster, and so are
+`decompress_to_slice` and one-shot decompression with threads. The
+compressed output is unchanged.
+
 ### Added
 
 - `EncoderOptions::match_finder_thread`: one-shot compression can search for
   matches on a second thread, which helps with one large Block, where
   `threads` can't. The output is the same. At presets 6 and 9, a 37 MiB mix
-  of source code and a DLL compresses about 1.4x faster, and the synthetic
-  text, binary and random data 1.1-1.6x (Windows x86-64, i7-12800H). Off by
-  default; ignored at presets 0-3 and by the streaming encoders.
+  of source code and a shared library compresses about 1.4x faster on
+  Windows x86-64 (i7-12800H) and 1.3-1.6x on Linux x86-64 and arm64
+  (GitHub-hosted CI runners). At preset 6 on those runners, synthetic text
+  gains 1.4-1.5x, binary 1.1-1.3x and random data 1.6-1.9x. Off by default;
+  ignored at presets 0-3 and by the streaming encoders (#239).
 
 ### Changed
 
@@ -30,10 +39,10 @@ Stability section. Before 1.0, a minor version could change the API.
   threads 6-8x on multi-Block files, including those without sizes in their
   Block Headers. It no longer allocates a dictionary. The results and errors
   are unchanged. On error, the contents of the slice are unspecified, and a
-  slice that is too small can take up to twice as long to be reported.
+  slice that is too small can take up to twice as long to be reported (#234).
 - `decompress_into` and `decompress` with threads decode each Block in place,
   without a buffer per thread and a copy: 1.2-1.3x faster on
-  incompressible data with 8 threads.
+  incompressible data with 8 threads (#234).
 
 ## [1.3.1+xz.5.8.5]
 
@@ -553,7 +562,8 @@ First release. Compatible with xz/liblzma 5.8.4.
   the `portable` feature disables them.
 - `no_std` + `alloc` without the default `std` feature. MSRV 1.89.
 
-[Unreleased]: https://github.com/zcsizmadia/xz-native/compare/v1.3.1...HEAD
+[Unreleased]: https://github.com/zcsizmadia/xz-native/compare/v1.4.0...HEAD
+[1.4.0+xz.5.8.5]: https://github.com/zcsizmadia/xz-native/compare/v1.3.1...v1.4.0
 [1.3.1+xz.5.8.5]: https://github.com/zcsizmadia/xz-native/compare/v1.3.0...v1.3.1
 [1.3.0+xz.5.8.5]: https://github.com/zcsizmadia/xz-native/compare/v1.2.0...v1.3.0
 [1.2.0+xz.5.8.5]: https://github.com/zcsizmadia/xz-native/compare/v1.1.0...v1.2.0
