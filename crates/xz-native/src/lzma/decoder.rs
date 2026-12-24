@@ -14,7 +14,7 @@
 //!   the probabilities are rolled back and the bytes are kept for the next
 //!   call. Nothing is written to the dictionary until a symbol is complete.
 
-use super::dict::{Dict, EXTRA as DICT_EXTRA};
+use super::dict::{Dict, DictBuf, EXTRA as DICT_EXTRA};
 use super::{LzmaProps, NUM_STATES};
 use crate::error::{Error, Result};
 use alloc::boxed::Box;
@@ -470,9 +470,9 @@ fn len_decode<const SAFE: bool>(
 
 /// Writes a decoded literal and updates the state.
 #[inline(always)]
-fn finish_literal(
+fn finish_literal<B: DictBuf>(
     st: &mut Locals,
-    dict: &mut Dict,
+    dict: &mut Dict<B>,
     byte: u32,
     at_limit: bool,
 ) -> core::result::Result<Sym, Stop> {
@@ -506,13 +506,13 @@ struct Params {
 /// `NeedInput` stop leaves the dictionary untouched.
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
-fn symbol<const SAFE: bool>(
+fn symbol<const SAFE: bool, B: DictBuf>(
     rc: &mut Rc,
     inp: &mut Input<'_, SAFE>,
     probs: &mut Probs,
     undo: &mut Undo,
     st: &mut Locals,
-    dict: &mut Dict,
+    dict: &mut Dict<B>,
     p: Params,
     eopm_valid: bool,
     at_limit: bool,
@@ -800,7 +800,11 @@ impl LzmaDecoder {
     /// Decodes from `inp` into `dict` up to `dict.limit`. Returns the number
     /// of input bytes consumed. Input that ends mid-symbol is buffered
     /// internally and counts as consumed.
-    pub(crate) fn decode(&mut self, dict: &mut Dict, inp: &[u8]) -> Result<(usize, Progress)> {
+    pub(crate) fn decode<B: DictBuf>(
+        &mut self,
+        dict: &mut Dict<B>,
+        inp: &[u8],
+    ) -> Result<(usize, Progress)> {
         let mut ip = 0;
         while self.rc_init_left > 0 {
             let Some(&b) = inp.get(ip) else {
@@ -836,9 +840,9 @@ impl LzmaDecoder {
         r.map(|p| (ip, p))
     }
 
-    fn run(
+    fn run<B: DictBuf>(
         &mut self,
-        dict: &mut Dict,
+        dict: &mut Dict<B>,
         inp: &[u8],
         ip: &mut usize,
         might_finish: bool,
@@ -876,7 +880,13 @@ impl LzmaDecoder {
                 }
             }
 
-            if !at_limit && self.tmp_len == 0 && inp.len() - *ip >= FAST_MIN {
+            // The fast loop needs the over-copy slack after the limit, which
+            // only the end of a caller's slice doesn't have.
+            if !at_limit
+                && self.tmp_len == 0
+                && inp.len() - *ip >= FAST_MIN
+                && dict.buf.len() - dict.limit >= DICT_EXTRA
+            {
                 match self.run_fast(dict, inp, ip, eopm_valid)? {
                     None => continue,
                     Some(p) => return Ok(p),
@@ -898,7 +908,7 @@ impl LzmaDecoder {
                 buf: &buf[..n],
                 pos: 0,
             };
-            let r = symbol::<true>(
+            let r = symbol::<true, B>(
                 &mut rc,
                 &mut input,
                 &mut self.probs,
@@ -953,9 +963,9 @@ impl LzmaDecoder {
     /// Decodes symbols while plenty of input is available. Returns `None` to
     /// continue in the caller's loop, or the final progress.
     #[inline(never)]
-    fn run_fast(
+    fn run_fast<B: DictBuf>(
         &mut self,
-        dict: &mut Dict,
+        dict: &mut Dict<B>,
         inp: &[u8],
         ip: &mut usize,
         eopm_valid: bool,
@@ -964,14 +974,14 @@ impl LzmaDecoder {
         let mut st = self.st;
         let params = self.params;
         let fast_end = inp.len() - FAST_MIN;
-        // Always true (`Dict::init_to_limit`, or the ring size); stating it lets
+        // Checked by the caller; stating it lets
         // the compiler drop the bounds checks of `put` and `get0` below.
         assert!(dict.limit <= dict.buf.len().saturating_sub(DICT_EXTRA));
         let mut input = Input::<false> { buf: inp, pos: *ip };
         let mut undo = Undo::new();
         let mut out = None;
         while input.pos <= fast_end && dict.pos < dict.limit {
-            match symbol::<false>(
+            match symbol::<false, B>(
                 &mut rc,
                 &mut input,
                 &mut self.probs,

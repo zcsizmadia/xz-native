@@ -12,7 +12,7 @@ mod x86_asm;
 
 use crate::error::{Error, Result};
 pub(crate) use decoder::Progress;
-use dict::Dict;
+use dict::{Dict, DictBuf};
 
 pub(crate) const NUM_STATES: usize = 12;
 
@@ -47,12 +47,12 @@ impl LzmaProps {
 /// An LZ-based decoder that writes into a [`Dict`].
 pub(crate) trait LzCodec {
     /// Decodes from `inp` up to `dict.limit`; returns input consumed.
-    fn code(&mut self, dict: &mut Dict, inp: &[u8]) -> Result<(usize, Progress)>;
+    fn code<B: DictBuf>(&mut self, dict: &mut Dict<B>, inp: &[u8]) -> Result<(usize, Progress)>;
 }
 
 impl LzCodec for decoder::LzmaDecoder {
     #[inline]
-    fn code(&mut self, dict: &mut Dict, inp: &[u8]) -> Result<(usize, Progress)> {
+    fn code<B: DictBuf>(&mut self, dict: &mut Dict<B>, inp: &[u8]) -> Result<(usize, Progress)> {
         self.decode(dict, inp)
     }
 }

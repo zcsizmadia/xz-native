@@ -1,8 +1,9 @@
 //! Decodes one benchmark dataset in a loop, for `perf record` and A/B runs.
 //!
-//! Usage: profile_decode <text|binary|random> <preset> <iterations> [native|reader|reader-buf|seekable|liblzma|liblzma-bufread] [threads]
+//! Usage: profile_decode <text|binary|random> <preset> <iterations> [native|into|slice|reader|reader-buf|seekable|liblzma|liblzma-bufread] [threads]
 //!
-//! `native` is one-shot decoding, `reader` is `XzReader`, `seekable` is
+//! `native` is one-shot decoding, `into` and `slice` decode into one reused
+//! buffer with `decompress_into` and `decompress_to_slice`, `reader` is `XzReader`, `seekable` is
 //! `XzSeekableReader` read to the end, and `liblzma` is
 //! the C library (its multithreaded decoder with `threads`). `reader-buf`
 //! and `liblzma-bufread` swap the input buffering: `XzReader` behind an
@@ -78,11 +79,27 @@ fn main() {
     let threads = threads.unwrap_or(1);
     let sink = std::env::var_os("XZ_PROBE_SINK").is_some();
 
+    let mut reused = vec![0u8; data.len()];
     let start = std::time::Instant::now();
     for _ in 0..iters {
-        let mut out = Vec::with_capacity(if sink { 0 } else { data.len() });
+        let mut out = Vec::with_capacity(if sink || matches!(which, "into" | "slice") {
+            0
+        } else {
+            data.len()
+        });
         let mut decoded = 0;
         match which {
+            "into" => {
+                let opts = xz_native::DecoderOptions::default().threads(threads as usize);
+                reused.clear();
+                xz_native::decompress_with_options_into(&packed, opts, &mut reused).unwrap();
+                decoded = reused.len();
+            }
+            "slice" => {
+                let opts = xz_native::DecoderOptions::default().threads(threads as usize);
+                decoded = xz_native::decompress_with_options_to_slice(&packed, opts, &mut reused)
+                    .unwrap();
+            }
             "liblzma" if threads != 1 => {
                 let threads = match threads {
                     0 => std::thread::available_parallelism().map_or(1, |n| n.get() as u32),
