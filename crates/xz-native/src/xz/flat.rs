@@ -636,7 +636,8 @@ mod tests {
         let mut bad = packed.to_vec();
         // The Check is the end of the Unpadded Size, after the Block Padding.
         let end = first.compressed_offset + first.unpadded_size.next_multiple_of(4);
-        bad[end as usize - 1] ^= 1;
+        let last = end as usize - 1;
+        bad[last] = !bad[last];
         bad
     }
 
