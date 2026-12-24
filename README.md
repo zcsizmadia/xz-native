@@ -146,7 +146,7 @@ let writer = xz_native::XzWriter::with_options(std::fs::File::create("out.xz")?,
 
 If the output must stay one Block (like `xz -T1`) or the input is too small
 for several, one-shot compression at presets 4-9 can search for matches on a
-second thread: usually 1.1-1.6x faster, with the same output:
+second thread: usually 1.1-1.9x faster, with the same output:
 
 ```rust
 let opts = xz_native::EncoderOptions::preset(6)?.match_finder_thread(true);
@@ -311,8 +311,8 @@ The OpenSSF Scorecard and CodeQL watch the workflows themselves: actions are pin
 ## Versioning
 
 The crate follows SemVer for its own API, and the build metadata names the
-xz release whose behavior and encoder output it matches: `1.3.1+xz.5.8.5` is
-release 1.3.1, compatible with xz 5.8.5. Depend on it as
+xz release whose behavior and encoder output it matches: `1.4.0+xz.5.8.5` is
+release 1.4.0, compatible with xz 5.8.5. Depend on it as
 `xz-native = "1"`; Cargo ignores the metadata. A major release (2.0) may
 break code, a minor release (1.1) adds API or follows a new xz release,
 and a patch release (1.0.1) fixes bugs. Git tags are `vX.Y.Z`.
