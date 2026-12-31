@@ -16,9 +16,6 @@
 //!   takes a page fault for every 4 KiB of it, which costs as much as the
 //!   decoding at many threads; huge pages fault once per 2 MiB.
 //!
-//! The first write to a huge page zeroes all of it, so the streaming decoder's
-//! dictionary asks only once it has decoded 1 MiB (#244).
-//!
 //! Call it before the first write, so the pages are huge from the start; on
 //! memory that is already in use, the kernel may merge it into huge pages
 //! later in the background.
