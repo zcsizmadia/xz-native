@@ -118,6 +118,19 @@ pub(crate) struct LzDriver<C> {
     error: Option<crate::error::Error>,
 }
 
+impl LzDriver<lzma2::Lzma2Decoder> {
+    /// [`Self::new`] for new data, in the memory of this decoder.
+    pub(crate) fn recycle(mut self, dict_size: u32) -> crate::error::Result<Self> {
+        self.codec.restart();
+        Ok(Self {
+            codec: self.codec,
+            dict: self.dict.recycle(dict_size)?,
+            done: false,
+            error: None,
+        })
+    }
+}
+
 impl<C: LzCodec> LzDriver<C> {
     pub(crate) fn new(codec: C, dict_size: u32) -> crate::error::Result<Self> {
         Ok(Self {
@@ -145,7 +158,7 @@ impl<C: LzCodec> LzDriver<C> {
         loop {
             self.dict.wrap_if_needed();
             let start = self.dict.pos;
-            self.dict.limit = start + (out.len() - op).min(self.dict.size - start);
+            self.dict.set_limit(out.len() - op);
             let r = self.codec.code(&mut self.dict, &inp[ip..]);
             let n = self.dict.pos - start;
             out[op..op + n].copy_from_slice(&self.dict.buf[start..start + n]);
@@ -172,7 +185,7 @@ impl<C: LzCodec> LzDriver<C> {
                 }
                 continue;
             }
-            if op == out.len() || self.dict.pos < self.dict.size {
+            if op == out.len() || self.dict.pos < self.dict.limit {
                 return Ok((ip, op, Progress::Ok));
             }
         }

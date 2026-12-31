@@ -528,23 +528,43 @@ impl ChainDecoder {
         };
         Self::with_codec(rest, Lzma2Decoder::new(), cap_dict(dict_size, uncompressed))
     }
+
+    /// [`Self::new`] in the memory of this decoder.
+    pub(crate) fn recycle(self, filters: &[Filter], uncompressed: Option<u64>) -> Result<Self> {
+        let (last, rest) = filters.split_last().expect("validated chain");
+        let Filter::Lzma2 { dict_size } = *last else {
+            unreachable!("validated chain")
+        };
+        Ok(Self {
+            stages: decoder_stages(rest),
+            lz: self.lz.recycle(cap_dict(dict_size, uncompressed))?,
+        })
+    }
+
+    /// Bytes of dictionary memory held.
+    pub(crate) fn dict_held(&self) -> usize {
+        self.lz.dict.held()
+    }
+}
+
+/// The decoders of the filters before the LZ codec.
+fn decoder_stages(rest: &[Filter]) -> Vec<Stage> {
+    rest.iter()
+        .map(|f| match *f {
+            Filter::Delta { distance } => Stage::Delta(Delta::new(distance)),
+            Filter::Bcj { kind, start_offset } => {
+                Stage::Bcj(BcjStage::new(kind, start_offset, false))
+            }
+            Filter::Lzma2 { .. } => unreachable!("validated chain"),
+        })
+        .collect()
 }
 
 impl<C: LzCodec> ChainDecoder<C> {
     /// `rest` are the filters before the LZ codec (Delta and BCJ).
     pub(crate) fn with_codec(rest: &[Filter], codec: C, dict_size: u32) -> Result<Self> {
-        let stages = rest
-            .iter()
-            .map(|f| match *f {
-                Filter::Delta { distance } => Stage::Delta(Delta::new(distance)),
-                Filter::Bcj { kind, start_offset } => {
-                    Stage::Bcj(BcjStage::new(kind, start_offset, false))
-                }
-                Filter::Lzma2 { .. } => unreachable!("validated chain"),
-            })
-            .collect();
         Ok(Self {
-            stages,
+            stages: decoder_stages(rest),
             lz: LzDriver::new(codec, dict_size)?,
         })
     }
