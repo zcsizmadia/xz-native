@@ -6,6 +6,7 @@
 //! has to read from both ends of the buffer.
 
 use crate::error::{Error, Result};
+#[cfg(feature = "std")]
 use alloc::vec;
 use alloc::vec::Vec;
 use core::ops::DerefMut;
@@ -23,6 +24,7 @@ pub(crate) const EXTRA: usize = 32;
 const ZERO_STEP: usize = 128 << 10;
 
 /// Buffers from this size on are allocated only after a fallible probe.
+#[cfg(feature = "std")]
 const LARGE: usize = 32 << 20;
 
 /// `vec![0; len]`, but [`Error::MemLimit`] instead of an abort when the
@@ -31,6 +33,7 @@ const LARGE: usize = 32 << 20;
 /// the memory, and the zeroed allocation after it gets fresh pages, which
 /// a reservation followed by a fill wouldn't. Those fresh pages are asked
 /// to be huge pages (see [`crate::hugepage`]) before anything writes them.
+#[cfg(feature = "std")]
 pub(crate) fn zeroed(len: usize) -> Result<Vec<u8>> {
     if len >= LARGE {
         Vec::<u8>::new()
@@ -385,8 +388,11 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore = "Miri reports huge allocations as unsupported")]
     fn unallocatable_sizes_are_errors() {
-        assert_eq!(zeroed(usize::MAX).unwrap_err(), Error::MemLimit);
-        assert_eq!(zeroed(isize::MAX as usize).unwrap_err(), Error::MemLimit);
+        #[cfg(feature = "std")]
+        {
+            assert_eq!(zeroed(usize::MAX).unwrap_err(), Error::MemLimit);
+            assert_eq!(zeroed(isize::MAX as usize).unwrap_err(), Error::MemLimit);
+        }
         // 4 GiB plus the margins doesn't fit in a 32-bit address space.
         if usize::BITS == 32 {
             assert_eq!(Dict::new(u32::MAX).unwrap_err(), Error::MemLimit);

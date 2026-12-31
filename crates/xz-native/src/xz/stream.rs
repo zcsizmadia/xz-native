@@ -365,11 +365,12 @@ impl BlockDecoder {
 
     /// Creates the decoder for a decoded Block Header, enforcing the memory
     /// limit.
+    #[cfg(feature = "std")]
     pub(crate) fn new(h: &BlockHeader, check: Check, opts: &DecoderOptions) -> Result<Self> {
         Self::with_spare(h, check, opts, &mut None)
     }
 
-    /// [`Self::new`] in the memory of `spare`, the decoder of an earlier
+    /// Like `new`, in the memory of `spare`, the decoder of an earlier
     /// Block, if there is one. More memory than the limit now allows isn't
     /// kept.
     pub(crate) fn with_spare(
