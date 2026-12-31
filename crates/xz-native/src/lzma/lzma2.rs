@@ -40,7 +40,8 @@ impl Lzma2Decoder {
         Self {
             seq: Seq::Control,
             next_seq: Seq::Control,
-            lzma: LzmaDecoder::new(props),
+            // The first LZMA chunk must set the properties, which resets it.
+            lzma: LzmaDecoder::without_props(),
             uncompressed: 0,
             compressed: 0,
             need_properties: true,
@@ -144,7 +145,11 @@ impl LzCodec for Lzma2Decoder {
                 }
                 Seq::Lzma => {
                     let avail = (inp.len() - ip).min(self.compressed as usize);
-                    let (used, progress) = self.lzma.decode(dict, &inp[ip..ip + avail])?;
+                    let (used, progress) = self.lzma.decode(
+                        dict,
+                        &inp[ip..ip + avail],
+                        avail == self.compressed as usize,
+                    )?;
                     ip += used;
                     self.compressed -= used as u32;
                     match progress {

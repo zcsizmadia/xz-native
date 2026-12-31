@@ -14,7 +14,9 @@ Stability section. Before 1.0, a minor version could change the API.
 Still compatible with xz/liblzma 5.8.5. Decompression is faster: many small
 files with the push decoder, which can now be reused for the next file, and
 on x86-64 also data that compresses badly. The compressed output is
-unchanged.
+unchanged. On Linux x86-64 (EPYC 7543), the Silesia files take 3-5% less
+time than with 1.4.0, 4 KiB files 8% less with one-shot decoding and 69%
+less with a new `XzDecoder` for each.
 
 ### Added
 
@@ -34,6 +36,11 @@ unchanged.
   a match no longer wait for a table load at every bit. On Linux (EPYC 7543),
   the Silesia files take 3% less time on average, and up to 8% less
   (`x-ray`); text is unchanged within the noise (#247).
+- Decoding is faster on small files and on data that is mostly literals: the
+  decoder fills its probabilities once instead of three times, keeps the
+  previous byte in a register, and finishes each LZMA2 chunk in its fast loop.
+  On Linux x86-64 (EPYC 7543), one-shot decoding of 4 KiB files takes 3-4%
+  less time on average (#250).
 
 ## [1.4.0+xz.5.8.5]
 

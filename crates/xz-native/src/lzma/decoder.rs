@@ -131,6 +131,10 @@ enum Sym {
 struct Locals {
     state: usize,
     reps: [u32; 4],
+    /// After a literal in the fast path: 256 times the position plus the
+    /// byte before it, which the next literal's coder depends on. Reading
+    /// that byte back from the dictionary would wait for its store.
+    after_literal: u32,
 }
 
 /// Range decoder input with the read position.
@@ -468,6 +472,13 @@ fn len_decode<const SAFE: bool>(
     }
 }
 
+/// What selects a literal coder: 256 times the position plus the previous
+/// byte.
+#[inline(always)]
+fn position_and_previous<B: DictBuf>(dict: &Dict<B>) -> u32 {
+    ((dict.pos as u32) << 8) + dict.get0() as u32
+}
+
 /// Writes a decoded literal and updates the state.
 #[inline(always)]
 fn finish_literal<B: DictBuf>(
@@ -488,6 +499,7 @@ fn finish_literal<B: DictBuf>(
         state - 6
     };
     dict.put(byte as u8);
+    st.after_literal = ((dict.pos as u32) << 8) + byte;
     Ok(Sym::Out(0))
 }
 
@@ -529,8 +541,14 @@ fn symbol<const SAFE: bool, B: DictBuf>(
     )? == 0
     {
         // Literal
-        let prev = dict.get0() as u32;
-        let ctx = ((((dict.pos as u32) << 8) + prev) & p.literal_mask) << p.lc;
+        // States below 7 follow a literal.
+        let pos_prev = if !SAFE && state < 7 {
+            debug_assert_eq!(st.after_literal, position_and_previous(dict));
+            st.after_literal
+        } else {
+            position_and_previous(dict)
+        };
+        let ctx = (pos_prev & p.literal_mask) << p.lc;
         let base = LITERAL + 3 * ctx as usize;
         let byte = if state < 7 {
             bittree::<SAFE, 8>(rc, inp, probs, undo, base)?
@@ -698,8 +716,21 @@ pub(crate) enum Progress {
 
 impl LzmaDecoder {
     pub(crate) fn new(props: LzmaProps) -> Self {
-        let mut d = Self {
-            probs: Box::new([PROB_INIT; PROBS_SIZE]),
+        let mut d = Self::without_props();
+        d.reset(props);
+        d
+    }
+
+    /// A decoder that needs a [`Self::reset`] before it decodes. Only that
+    /// fills the probabilities, and only as many as the properties need:
+    /// for a small file, filling them more than once takes a noticeable part
+    /// of the time (#245).
+    pub(crate) fn without_props() -> Self {
+        // Through a `Vec`, because `Box::new` of an array this large builds
+        // it on the stack and copies it.
+        let probs = alloc::vec![0; PROBS_SIZE].into_boxed_slice();
+        Self {
+            probs: probs.try_into().expect("PROBS_SIZE elements"),
             params: Params {
                 lc: 0,
                 literal_mask: 0,
@@ -708,6 +739,7 @@ impl LzmaDecoder {
             st: Locals {
                 state: 0,
                 reps: [0; 4],
+                after_literal: 0,
             },
             rc: Rc {
                 range: u32::MAX,
@@ -721,9 +753,7 @@ impl LzmaDecoder {
             allow_eopm: true,
             expect_eopm: false,
             eopm_seen: false,
-        };
-        d.reset(props);
-        d
+        }
     }
 
     /// Resets the probabilities, state and range decoder with new
@@ -746,6 +776,7 @@ impl LzmaDecoder {
         self.st = Locals {
             state: 0,
             reps: [0; 4],
+            after_literal: 0,
         };
         self.reset_rc();
     }
@@ -800,10 +831,14 @@ impl LzmaDecoder {
     /// Decodes from `inp` into `dict` up to `dict.limit`. Returns the number
     /// of input bytes consumed. Input that ends mid-symbol is buffered
     /// internally and counts as consumed.
+    ///
+    /// `ends` says that `inp` goes to the end of the LZMA data, so running out
+    /// of it is an error. That allows a faster end.
     pub(crate) fn decode<B: DictBuf>(
         &mut self,
         dict: &mut Dict<B>,
         inp: &[u8],
+        ends: bool,
     ) -> Result<(usize, Progress)> {
         let mut ip = 0;
         while self.rc_init_left > 0 {
@@ -828,7 +863,7 @@ impl LzmaDecoder {
             might_finish = true;
         }
         dict.init_to_limit();
-        let r = self.run(dict, inp, &mut ip, might_finish);
+        let r = self.run(dict, inp, &mut ip, might_finish, ends);
         dict.limit = saved_limit;
 
         if let Some(rem) = &mut self.remaining {
@@ -846,6 +881,7 @@ impl LzmaDecoder {
         inp: &[u8],
         ip: &mut usize,
         might_finish: bool,
+        ends: bool,
     ) -> Result<Progress> {
         if self.eopm_seen {
             return match self.try_finish(inp, ip) {
@@ -884,9 +920,28 @@ impl LzmaDecoder {
             // only the end of a caller's slice doesn't have.
             if !at_limit
                 && self.tmp_len == 0
-                && inp.len() - *ip >= FAST_MIN
+                && (ends || inp.len() - *ip >= FAST_MIN)
                 && dict.buf.len() - dict.limit >= DICT_EXTRA
             {
+                let n = inp.len() - *ip;
+                if n < FAST_MIN {
+                    // The last symbols: the fast loop goes on in a copy with
+                    // enough zeros after the end, which only corrupt data
+                    // reads. The safe path below costs small files several
+                    // percent (#245).
+                    let mut buf = [0u8; 2 * FAST_MIN];
+                    buf[..n].copy_from_slice(&inp[*ip..]);
+                    let mut used = 0;
+                    let r = self.run_fast(dict, &buf[..n + FAST_MIN], &mut used, eopm_valid)?;
+                    if used > n {
+                        return Err(Error::Data);
+                    }
+                    *ip += used;
+                    match r {
+                        None => continue,
+                        Some(p) => return Ok(p),
+                    }
+                }
                 match self.run_fast(dict, inp, ip, eopm_valid)? {
                     None => continue,
                     Some(p) => return Ok(p),
@@ -972,6 +1027,7 @@ impl LzmaDecoder {
     ) -> Result<Option<Progress>> {
         let mut rc = self.rc;
         let mut st = self.st;
+        st.after_literal = position_and_previous(dict);
         let params = self.params;
         let fast_end = inp.len() - FAST_MIN;
         // Checked by the caller; stating it lets

@@ -68,9 +68,9 @@ build scripts or the memory-safety risk. Sibling of the C# library
   `PRESET_EXTREME`); lzma-rust2 doesn't, so they aren't in that comparison.
 
   [rscodec](https://crates.io/crates/rscodec) 0.4.1, a pure-Rust decoder without
-  XZ compression, decompresses about as fast as xz-native: even on whole
-  files, and 2-8% faster on files of 1 MiB and smaller (one-shot, Silesia
-  corpus at `-6`, EPYC 7543).
+  XZ compression, decompresses about as fast as xz-native: 1% slower on whole
+  files and 1-3% faster on files of 1 MiB and smaller with one-shot decoding,
+  and 1-3% faster when streaming (Silesia corpus at `-6`, EPYC 7543).
 - **Drop-in compatible.** Matches liblzma 5.8.5's behavior, including which
   corrupt files it rejects and with which error. It's checked against xz's own
   test files, the `xz` CLI and differential tests with C liblzma. The encoder
