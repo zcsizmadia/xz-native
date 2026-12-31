@@ -9,6 +9,13 @@ Stability section. Before 1.0, a minor version could change the API.
 
 ## [Unreleased]
 
+### Changed
+
+- Decoding on x86-64 is faster on data that compresses badly: literals after
+  a match no longer wait for a table load at every bit. On Linux (EPYC 7543),
+  the Silesia files take 3% less time on average, and up to 8% less
+  (`x-ray`); text is unchanged within the noise (#245).
+
 ## [1.4.0+xz.5.8.5]
 
 Still compatible with xz/liblzma 5.8.5. One-shot compression can use a

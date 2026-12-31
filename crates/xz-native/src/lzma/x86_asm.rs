@@ -208,32 +208,44 @@ bittree_fn!(
     last!("p1"),
 );
 
-/// One matched-literal step. While the bits match the match byte, `offset`
-/// stays 0x100 and selects the upper half of the coder; after a mismatch it
-/// becomes 0 and the rest decodes as a plain literal.
+/// One bit of a matched literal while all bits before it equal those of the
+/// match byte. `{node}` is the index of its probability, in `{p0}`.
+///
+/// If this bit is equal too, the next node depends only on the match byte,
+/// so its probability loads without waiting for this bit. The first bit
+/// that differs leaves for the plain literal tree at `$tree`, whose step
+/// takes its probability in `$q`. That branch is mispredicted about once per
+/// matched literal, which costs less than waiting for a load at every bit.
+///
+/// `$have` is the shift of `match_byte` (with bit 8 set) that gives the
+/// symbol after this bit, `$next` the one that moves the bit after it to
+/// bit 8.
 macro_rules! matched {
-    (nonlast) => {
+    ($have:literal, $next:literal, $tree:literal, $q:literal) => {
         concat!(
-            matched!(@load),
-            "xor {match_bit:e}, {offset:e}\n",
-            "add {match_byte:e}, {match_byte:e}\n",
             matched!(@decode),
-            "cmovae {match_bit:e}, {offset:e}\n",
-            "mov {match_byte:e}, {match_bit:e}\n",
-            matched!(@store),
+            "movzwl ({base},{sym:r},2), {",
+            $q,
+            ":e}\n",
+            "mov {match_byte:e}, {t0:e}\n",
+            "shr $",
+            $have,
+            ", {t0:e}\n",
+            "mov {match_byte:e}, {node:e}\n",
+            "shl $",
+            $next,
+            ", {node:e}\n",
+            "and $0x100, {node:e}\n",
+            "cmp {t0:e}, {sym:e}\n",
+            "jne ",
+            $tree,
+            "\n",
+            "lea 0x100({node:r},{t0:r}), {node:e}\n",
+            "movzwl ({base},{node:r},2), {p0:e}\n",
         )
     };
     (last) => {
-        concat!(matched!(@load), matched!(@decode), matched!(@store))
-    };
-    (@load) => {
-        concat!(
-            "add {offset:e}, {sym:e}\n",
-            "and {offset:e}, {match_bit:e}\n",
-            "add {match_bit:e}, {sym:e}\n",
-            "movzwl ({base},{sym:r},2), {p0:e}\n",
-            "add {sym:e}, {sym:e}\n",
-        )
+        concat!(matched!(@decode), "sub $0x100, {sym:e}\n")
     };
     (@decode) => {
         concat!(
@@ -242,18 +254,12 @@ macro_rules! matched {
             "cmovae {t0:e}, {range:e}\n",
             "lea {off}({p0:r}), {t0:e}\n",
             "cmovb {t1:e}, {code:e}\n",
-            "mov {sym:e}, {t1:e}\n",
+            "lea ({sym:r},{sym:r}), {sym:e}\n",
             "cmovae {p0:e}, {t0:e}\n",
-        )
-    };
-    (@store) => {
-        concat!(
             "sbb $-1, {sym:e}\n",
             "shr $5, {t0:e}\n",
-            // Undo `sym += match_bit + offset`.
-            "and $0x1FF, {sym:e}\n",
             "sub {t0:e}, {p0:e}\n",
-            "mov {p0:x}, ({base},{t1:r},1)\n",
+            "mov {p0:x}, ({base},{node:r},2)\n",
         )
     };
 }
@@ -278,40 +284,59 @@ pub(super) unsafe fn matched_literal(
     unsafe {
         let mut in_pos = *pos;
         let mut sym: usize = 1;
-        let mut match_byte = (match_byte << 1) as usize;
-        let mut match_bit = match_byte;
-        let mut offset: usize = 0x100;
+        let match_byte = (match_byte | 0x100) as usize;
+        // The upper halves of the coder: 0x100 for a match bit of 0, 0x200
+        // for 1.
+        let mut node = 0x101 + ((match_byte << 1) & 0x100);
         asm!(
-            matched!(nonlast),
-            matched!(nonlast),
-            matched!(nonlast),
-            matched!(nonlast),
-            matched!(nonlast),
-            matched!(nonlast),
-            matched!(nonlast),
+            "movzwl ({base},{node:r},2), {p0:e}\n",
+            matched!("7", "2", "21f", "p1"),
+            matched!("6", "3", "22f", "p0"),
+            matched!("5", "4", "23f", "p1"),
+            matched!("4", "5", "24f", "p0"),
+            matched!("3", "6", "25f", "p1"),
+            matched!("2", "7", "26f", "p0"),
+            matched!("1", "8", "27f", "p1"),
             matched!(last),
+            "jmp 28f\n",
+            "21:\n",
+            middle!("p1", "p0"),
+            "22:\n",
+            middle!("p0", "p1"),
+            "23:\n",
+            middle!("p1", "p0"),
+            "24:\n",
+            middle!("p0", "p1"),
+            "25:\n",
+            middle!("p1", "p0"),
+            "26:\n",
+            middle!("p0", "p1"),
+            "27:\n",
+            last!("p1"),
+            "28:\n",
             range = inout(reg) *range,
             code = inout(reg) *code,
             t0 = out(reg) _,
             t1 = out(reg) _,
             p0 = out(reg) _,
-            match_bit = inout(reg) match_bit,
+            p1 = out(reg) _,
             sym = inout(reg) sym,
-            match_byte = inout(reg) match_byte,
-            offset = inout(reg) offset,
+            match_byte = in(reg) match_byte,
+            node = inout(reg) node,
             in_buf = in(reg) input.as_ptr(),
             in_pos = inout(reg) in_pos,
             base = in(reg) probs,
             top = const 1 << 24,
             off = const -2017,
+            last_sbb = const 0xFF,
             options(att_syntax, nostack),
         );
-        let _ = (match_bit, match_byte, offset);
+        let _ = node;
         // A symbol reads at most 20 bytes and the fast path keeps FAST_MIN
         // available, so the end of the input is never passed.
         debug_assert!(in_pos <= input.len());
         *pos = in_pos;
-        sym as u32 - 0x100
+        sym as u32
     }
 }
 
