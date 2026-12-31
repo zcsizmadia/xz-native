@@ -27,6 +27,11 @@ Stability section. Before 1.0, a minor version could change the API.
   a match no longer wait for a table load at every bit. On Linux (EPYC 7543),
   the Silesia files take 3% less time on average, and up to 8% less
   (`x-ray`); text is unchanged within the noise (#245).
+- Decoding is faster on small files and on data that is mostly literals: the
+  decoder fills its probabilities once instead of three times, keeps the
+  previous byte in a register, and finishes each LZMA2 chunk in its fast loop.
+  On Linux x86-64 (EPYC 7543), one-shot decoding of 4 KiB files takes 3-4%
+  less time on average (#245).
 
 ## [1.4.0+xz.5.8.5]
 
