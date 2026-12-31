@@ -61,11 +61,16 @@ build scripts or the memory-safety risk. Sibling of the C# library
   preset 6 (0.92-0.97x); see
   [BENCHMARK.md](BENCHMARK.md#github-hosted-runners).
 
-  Compared with [lzma-rust2](https://crates.io/crates/lzma-rust2), the
-  fastest pure-Rust alternative: 1.5-1.7x faster at decompression, and
+  Compared with [lzma-rust2](https://crates.io/crates/lzma-rust2), a pure-Rust
+  crate that also compresses: 1.5-1.7x faster at decompression, and
   1.3-1.4x at compression of text and binary data at presets 0-9 (1.5-2.6x
   on incompressible data). xz-native also has the extreme presets (`-e`,
   `PRESET_EXTREME`); lzma-rust2 doesn't, so they aren't in that comparison.
+
+  [rscodec](https://crates.io/crates/rscodec) 0.4.1, a pure-Rust decoder without
+  XZ compression, decompresses about as fast as xz-native: 1% slower on whole
+  files and 1-3% faster on files of 1 MiB and smaller with one-shot decoding,
+  and 1-3% faster when streaming (Silesia corpus at `-6`, EPYC 7543).
 - **Drop-in compatible.** Matches liblzma 5.8.5's behavior, including which
   corrupt files it rejects and with which error. It's checked against xz's own
   test files, the `xz` CLI and differential tests with C liblzma. The encoder
@@ -311,8 +316,8 @@ The OpenSSF Scorecard and CodeQL watch the workflows themselves: actions are pin
 ## Versioning
 
 The crate follows SemVer for its own API, and the build metadata names the
-xz release whose behavior and encoder output it matches: `1.4.0+xz.5.8.5` is
-release 1.4.0, compatible with xz 5.8.5. Depend on it as
+xz release whose behavior and encoder output it matches: `1.5.0+xz.5.8.5` is
+release 1.5.0, compatible with xz 5.8.5. Depend on it as
 `xz-native = "1"`; Cargo ignores the metadata. A major release (2.0) may
 break code, a minor release (1.1) adds API or follows a new xz release,
 and a patch release (1.0.1) fixes bugs. Git tags are `vX.Y.Z`.
