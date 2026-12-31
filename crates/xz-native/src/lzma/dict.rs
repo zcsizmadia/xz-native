@@ -6,6 +6,7 @@
 //! has to read from both ends of the buffer.
 
 use crate::error::{Error, Result};
+#[cfg(feature = "std")]
 use alloc::vec;
 use alloc::vec::Vec;
 use core::ops::DerefMut;
@@ -16,7 +17,14 @@ pub(crate) const REPEAT_MAX: usize = 288;
 pub(crate) const INIT_POS: usize = 2 * REPEAT_MAX;
 /// Slack after the end of the buffer for over-copying.
 pub(crate) const EXTRA: usize = 32;
+/// How much of a new ring dictionary is zeroed at a time, just before it is
+/// written. Zeroing all of a large dictionary at once costs more than
+/// decoding a small file: `calloc` gets zeroed pages from the kernel at
+/// first, but has to clear memory that was freed before (#244).
+const ZERO_STEP: usize = 128 << 10;
+
 /// Buffers from this size on are allocated only after a fallible probe.
+#[cfg(feature = "std")]
 const LARGE: usize = 32 << 20;
 
 /// `vec![0; len]`, but [`Error::MemLimit`] instead of an abort when the
@@ -25,6 +33,7 @@ const LARGE: usize = 32 << 20;
 /// the memory, and the zeroed allocation after it gets fresh pages, which
 /// a reservation followed by a fill wouldn't. Those fresh pages are asked
 /// to be huge pages (see [`crate::hugepage`]) before anything writes them.
+#[cfg(feature = "std")]
 pub(crate) fn zeroed(len: usize) -> Result<Vec<u8>> {
     if len >= LARGE {
         Vec::<u8>::new()
@@ -140,11 +149,31 @@ impl Dict {
     /// Fails with [`Error::MemLimit`] when the buffer doesn't fit in the
     /// address space or can't be allocated (liblzma's `LZMA_MEM_ERROR`).
     pub(crate) fn new(dict_size: u32) -> Result<Self> {
+        Self::with_buf(Vec::new(), dict_size)
+    }
+
+    /// An empty dictionary of another size in the memory of this one, or in
+    /// new memory if that is too small. The old data stays in the buffer,
+    /// as after a dictionary reset, but no match can reach it.
+    pub(crate) fn recycle(self, dict_size: u32) -> Result<Self> {
+        debug_assert!(!self.flat);
+        Self::with_buf(self.buf, dict_size)
+    }
+
+    fn with_buf(mut buf: Vec<u8>, dict_size: u32) -> Result<Self> {
         let cap = usize::try_from(rounded(dict_size)).map_err(|_| Error::MemLimit)?;
         let size = cap.checked_add(2 * REPEAT_MAX).ok_or(Error::MemLimit)?;
         let len = size.checked_add(EXTRA).ok_or(Error::MemLimit)?;
+        if buf.capacity() < len {
+            // Free the old memory first.
+            drop(buf);
+            buf = Vec::new();
+            buf.try_reserve_exact(len).map_err(|_| Error::MemLimit)?;
+            crate::hugepage::hint_spare(&mut buf);
+        }
+        buf.zero_to(len.min(INIT_POS + ZERO_STEP + EXTRA));
         let mut d = Self {
-            buf: zeroed(len)?,
+            buf,
             pos: INIT_POS,
             limit: INIT_POS,
             size,
@@ -157,6 +186,41 @@ impl Dict {
         };
         d.reset();
         Ok(d)
+    }
+
+    /// Bytes of memory held.
+    pub(crate) fn held(&self) -> usize {
+        self.buf.capacity()
+    }
+
+    /// Sets `limit` to decode up to `room` more bytes, or fewer: up to the
+    /// end of the buffer, or of its zeroed part, which is extended first if
+    /// it is full.
+    #[inline]
+    pub(crate) fn set_limit(&mut self, room: usize) {
+        if self.pos + EXTRA == self.buf.len() && self.pos < self.size {
+            self.zero_ring(self.pos + ZERO_STEP);
+        }
+        let end = self.size.min(self.buf.len() - EXTRA);
+        self.limit = self.pos + room.min(end - self.pos);
+    }
+
+    /// Makes the buffer writable up to `end` (or its full size) plus
+    /// [`EXTRA`], within the memory reserved for it.
+    #[cold]
+    fn zero_ring(&mut self, end: usize) {
+        self.buf.zero_to(end.min(self.size) + EXTRA);
+    }
+
+    /// Fills the empty history with the last `dict_size` bytes of `preset`
+    /// (a preset dictionary, as in `lz_decoder_init()`); they are not
+    /// output.
+    pub(crate) fn preset(&mut self, preset: &[u8], dict_size: u32) {
+        debug_assert!(self.pos == INIT_POS);
+        let n = preset.len().min(dict_size as usize);
+        self.zero_ring(self.pos + n);
+        self.buf[self.pos..self.pos + n].copy_from_slice(&preset[preset.len() - n..]);
+        self.pos += n;
     }
 }
 
@@ -196,16 +260,6 @@ impl<B: DictBuf> Dict<B> {
         }
         self.has_wrapped = false;
         self.need_reset = false;
-    }
-
-    /// Fills the empty history with the last `dict_size` bytes of `preset`
-    /// (a preset dictionary, as in `lz_decoder_init()`); they are not
-    /// output.
-    pub(crate) fn preset(&mut self, preset: &[u8], dict_size: u32) {
-        debug_assert!(!self.flat && self.pos == INIT_POS);
-        let n = preset.len().min(dict_size as usize);
-        self.buf[self.pos..self.pos + n].copy_from_slice(&preset[preset.len() - n..]);
-        self.pos += n;
     }
 
     /// Wraps to the start when the end of the buffer was reached.
@@ -334,12 +388,89 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore = "Miri reports huge allocations as unsupported")]
     fn unallocatable_sizes_are_errors() {
-        assert_eq!(zeroed(usize::MAX).unwrap_err(), Error::MemLimit);
-        assert_eq!(zeroed(isize::MAX as usize).unwrap_err(), Error::MemLimit);
+        #[cfg(feature = "std")]
+        {
+            assert_eq!(zeroed(usize::MAX).unwrap_err(), Error::MemLimit);
+            assert_eq!(zeroed(isize::MAX as usize).unwrap_err(), Error::MemLimit);
+        }
         // 4 GiB plus the margins doesn't fit in a 32-bit address space.
         if usize::BITS == 32 {
             assert_eq!(Dict::new(u32::MAX).unwrap_err(), Error::MemLimit);
             assert_eq!(Dict::new(0xFFFF_FF00).unwrap_err(), Error::MemLimit);
+        }
+    }
+
+    /// A recycled dictionary is empty, keeps its memory when that is large
+    /// enough, and has the limits of its new size.
+    #[test]
+    fn recycled_dictionary_is_empty() {
+        let mut d = Dict::new(8192).unwrap();
+        d.set_limit(usize::MAX);
+        while d.pos < d.limit {
+            d.put(0xAA);
+        }
+        d.wrap_if_needed();
+        assert_eq!(d.full(), 8192);
+        let (held, ptr) = (d.held(), d.buf.as_ptr());
+
+        let mut d = d.recycle(4096).unwrap();
+        assert_eq!((d.held(), d.buf.as_ptr()), (held, ptr));
+        assert_eq!((d.full(), d.get0()), (0, 0));
+        d.set_limit(usize::MAX);
+        assert_eq!(d.limit, 4096 + 2 * REPEAT_MAX);
+        while d.pos < d.limit {
+            d.put(1);
+        }
+        d.wrap_if_needed();
+        assert_eq!(d.full(), 4096);
+
+        // A larger one gets new memory.
+        let mut d = d.recycle(1 << 16).unwrap();
+        assert!(d.held() >= (1 << 16) + 2 * REPEAT_MAX + EXTRA);
+        assert_eq!((d.full(), d.get0()), (0, 0));
+        fill(&mut d);
+    }
+
+    /// Writes a pattern to the end of the buffer, and checks all of it.
+    fn fill(d: &mut Dict) {
+        let byte = |i: usize| (i * 7 + i / 251) as u8;
+        while d.pos < d.size {
+            d.set_limit(usize::MAX);
+            assert!(d.pos < d.limit && d.limit + EXTRA <= d.buf.len());
+            while d.pos < d.limit {
+                d.put(byte(d.pos));
+            }
+        }
+        assert!((INIT_POS..d.size).all(|i| d.buf[i] == byte(i)));
+        assert_eq!(d.buf[INIT_POS - 1], 0);
+    }
+
+    /// A new dictionary is zeroed step by step as it fills, without moving;
+    /// one that is used again is already writable.
+    #[test]
+    #[cfg_attr(miri, ignore = "writes megabytes")]
+    fn ring_is_zeroed_as_it_fills() {
+        for dict_size in [4096, 128 << 10, 600 << 10, 3 << 20] {
+            let mut d = Dict::new(dict_size).unwrap();
+            let full = dict_size as usize + 2 * REPEAT_MAX + EXTRA;
+            assert_eq!(d.buf.len(), full.min(INIT_POS + ZERO_STEP + EXTRA));
+            let (held, ptr) = (d.held(), d.buf.as_ptr());
+            assert!(held >= full);
+            fill(&mut d);
+            assert_eq!((d.buf.len(), d.held(), d.buf.as_ptr()), (full, held, ptr));
+            assert_eq!(d.recycle(dict_size).unwrap().buf.len(), full);
+        }
+    }
+
+    /// A preset dictionary larger than the first step.
+    #[test]
+    fn preset_extends_the_ring() {
+        let preset: Vec<u8> = (0..700_000u32).map(|i| (i % 253) as u8).collect();
+        let mut d = Dict::new(8 << 20).unwrap();
+        d.preset(&preset, 8 << 20);
+        assert_eq!(d.full(), preset.len());
+        for back in [0, 1, 65_536, 699_999] {
+            assert_eq!(d.get(back), preset[preset.len() - 1 - back as usize]);
         }
     }
 

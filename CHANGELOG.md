@@ -9,6 +9,21 @@ Stability section. Before 1.0, a minor version could change the API.
 
 ## [Unreleased]
 
+### Added
+
+- `XzDecoder::reset`: starts over with a new file and keeps the dictionary's
+  memory, for decoding many files with one decoder (#244).
+
+### Changed
+
+- `XzDecoder` and the readers keep the dictionary's memory from one Block or
+  Stream to the next instead of allocating it again, until they are dropped
+  (#244).
+- Streaming decoders zero their dictionary step by step as the output fills
+  it. Before, a small file that declares a large dictionary, as `xz -6` files
+  do, often paid for zeroing all of it: on Linux x86-64 (EPYC 7543), a new
+  `XzDecoder` for each 4 KiB file is about 3x faster (#244).
+
 ## [1.4.0+xz.5.8.5]
 
 Still compatible with xz/liblzma 5.8.5. One-shot compression can use a

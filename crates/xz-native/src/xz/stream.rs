@@ -365,13 +365,32 @@ impl BlockDecoder {
 
     /// Creates the decoder for a decoded Block Header, enforcing the memory
     /// limit.
+    #[cfg(feature = "std")]
     pub(crate) fn new(h: &BlockHeader, check: Check, opts: &DecoderOptions) -> Result<Self> {
+        Self::with_spare(h, check, opts, &mut None)
+    }
+
+    /// Like `new`, in the memory of `spare`, the decoder of an earlier
+    /// Block, if there is one. More memory than the limit now allows isn't
+    /// kept.
+    pub(crate) fn with_spare(
+        h: &BlockHeader,
+        check: Check,
+        opts: &DecoderOptions,
+        spare: &mut Option<Self>,
+    ) -> Result<Self> {
         if Self::mem_usage(h) > opts.memlimit {
             return Err(Error::MemLimit);
         }
+        let spare = spare
+            .take()
+            .filter(|b| b.chain.dict_held() as u64 <= opts.memlimit);
         Ok(Self {
             seq: BlockSeq::Data,
-            chain: ChainDecoder::new(&h.filters, h.uncompressed_size)?,
+            chain: match spare {
+                Some(b) => b.chain.recycle(&h.filters, h.uncompressed_size)?,
+                None => ChainDecoder::new(&h.filters, h.uncompressed_size)?,
+            },
             check_type: check,
             header_size: h.header_size as u64,
             declared_compressed: h.compressed_size,
@@ -565,6 +584,8 @@ pub struct XzDecoder {
     buf_pos: usize,
     buf_need: usize,
     block: Option<BlockDecoder>,
+    /// The decoder of the last Block, whose memory the next one uses.
+    spare: Option<BlockDecoder>,
     blocks: RecordHash,
     index: Option<IndexDecoder>,
     padding: u64,
@@ -603,6 +624,7 @@ impl XzDecoder {
             buf_pos: 0,
             buf_need: STREAM_HEADER_SIZE,
             block: None,
+            spare: None,
             blocks: RecordHash::default(),
             index: None,
             padding: 0,
@@ -616,6 +638,34 @@ impl XzDecoder {
                 threads => Some(Box::new(super::mt::MtDecoder::new(opts, threads))),
             },
         }
+    }
+
+    /// Starts over with a new file, as a new decoder with the same options
+    /// (and the memory limit last set) would, at any point: after the end of
+    /// a file, in the middle of one, or after an error.
+    ///
+    /// The dictionary's memory is kept for the next file, which makes
+    /// decoding many small files faster. It is freed when the decoder is
+    /// dropped, or when a file needs a larger one. With threads, only the
+    /// options are kept.
+    ///
+    /// ```
+    /// use xz_native::{Status, XzDecoder};
+    ///
+    /// let files = [xz_native::compress(b"one", 6)?, xz_native::compress(b"two", 6)?];
+    /// let mut dec = XzDecoder::new();
+    /// let mut out = [0u8; 16];
+    /// for (file, data) in files.iter().zip([b"one", b"two"]) {
+    ///     dec.reset();
+    ///     let (_, written, status) = dec.decode(file, &mut out, true)?;
+    ///     assert_eq!((&out[..written], status), (&data[..], Status::StreamEnd));
+    /// }
+    /// # Ok::<(), xz_native::Error>(())
+    /// ```
+    pub fn reset(&mut self) {
+        let spare = self.block.take().or(self.spare.take());
+        *self = Self::with_options(self.opts);
+        self.spare = spare;
     }
 
     /// Memory the current Block needs: the figure compared with the memory
@@ -882,7 +932,12 @@ impl XzDecoder {
                     // On Error::MemLimit the header stays in `buf`, so the
                     // next call fails without consuming anything and can be
                     // retried with a higher limit.
-                    self.block = Some(BlockDecoder::new(&h, check, &self.opts)?);
+                    self.block = Some(BlockDecoder::with_spare(
+                        &h,
+                        check,
+                        &self.opts,
+                        &mut self.spare,
+                    )?);
                     self.seq = Seq::Block;
                 }
                 Seq::Block => {
@@ -895,6 +950,7 @@ impl XzDecoder {
                     }
                     let b = self.block.take().unwrap();
                     self.blocks.add(b.unpadded_size(), b.uncompressed())?;
+                    self.spare = Some(b);
                     self.expect(Seq::BlockHeaderFirst, 1);
                 }
                 Seq::Index => {

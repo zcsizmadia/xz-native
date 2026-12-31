@@ -51,6 +51,17 @@ impl Lzma2Decoder {
 }
 
 impl Lzma2Decoder {
+    /// Starts over with new data. The first chunk must reset the state and
+    /// set the properties, so the probabilities needn't be reset here.
+    pub(crate) fn restart(&mut self) {
+        self.seq = Seq::Control;
+        self.next_seq = Seq::Control;
+        self.uncompressed = 0;
+        self.compressed = 0;
+        self.need_properties = true;
+        self.need_dictionary_reset = true;
+    }
+
     /// With a preset dictionary, the first chunk needn't reset the
     /// dictionary (`lzma2_decoder_init()`).
     pub(crate) fn with_preset_dict(mut self) -> Self {
