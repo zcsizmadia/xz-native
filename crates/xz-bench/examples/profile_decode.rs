@@ -1,13 +1,14 @@
 //! Decodes one benchmark dataset in a loop, for `perf record` and A/B runs.
 //!
-//! Usage: profile_decode <text|binary|random> <preset> <iterations> [native|into|slice|reader|reader-buf|seekable|liblzma|liblzma-bufread] [threads]
+//! Usage: profile_decode <text|binary|random> <preset> <iterations> [native|into|slice|reader|reader-buf|seekable|liblzma|liblzma-bufread|rscodec] [threads]
 //!
 //! `native` is one-shot decoding, `into` and `slice` decode into one reused
 //! buffer with `decompress_into` and `decompress_to_slice`, `reader` is `XzReader`, `seekable` is
 //! `XzSeekableReader` read to the end, and `liblzma` is
 //! the C library (its multithreaded decoder with `threads`). `reader-buf`
 //! and `liblzma-bufread` swap the input buffering: `XzReader` behind an
-//! 8 KiB `BufReader`, liblzma reading the slice directly. With `threads`
+//! 8 KiB `BufReader`, liblzma reading the slice directly. `rscodec` needs
+//! `--features rscodec` and has no threads. With `threads`
 //! given, the input is a multi-Block file (1 MiB Blocks, the dataset
 //! repeated 8 times: 64 MiB, 32 MiB for random) and the decoder uses that
 //! many threads (0 = one per CPU). `XZ_PROBE_BLOCK_MIB` changes the Block
@@ -127,6 +128,10 @@ fn main() {
                     .read_to_end(&mut out)
                     .unwrap();
             }
+            #[cfg(feature = "rscodec")]
+            "rscodec" => out = xz_bench::rscodec_decompress(&packed, data.len()),
+            #[cfg(not(feature = "rscodec"))]
+            "rscodec" => panic!("build with --features rscodec"),
             // XzReader with the compressed input staged through an 8 KiB
             // BufReader, as `liblzma::read` does (#50).
             "reader-buf" => {

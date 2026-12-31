@@ -1,6 +1,6 @@
 [package]
 name = "xz-bench"
-description = "Benchmarks: xz-native vs lzma-rust2 (best pure-Rust crate) and liblzma 5.8.5 (C reference)"
+description = "Benchmarks: xz-native vs lzma-rust2 and rscodec (pure Rust) and liblzma 5.8.5 (C reference)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,6 +11,15 @@ publish = false
 # -- <criterion options>` also runs its libtest harness, which rejects them.
 [lib]
 bench = false
+
+[features]
+# Adds rscodec to the decompression benchmark. Off by default because it needs
+# a newer Rust (1.101) than the rest of the workspace.
+rscodec = ["dep:rscodec"]
+
+[dependencies]
+# Not a dev-dependency, because those can't be optional.
+rscodec = { version = "0.4.1", default-features = false, features = ["std", "xz"], optional = true }
 
 [dev-dependencies]
 # Only the benches, tests and examples use it; the library holds the datasets.

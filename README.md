@@ -358,6 +358,7 @@ git clone --recurse-submodules https://github.com/zcsizmadia/xz-native
 cargo test --workspace --profile ci        # all tests (uses `xz` if installed)
 cargo test -p xz-native --features portable # without SIMD paths
 cargo bench -p xz-bench                     # vs lzma-rust2 and C liblzma
+cargo bench -p xz-bench --features rscodec  # decoding also vs rscodec (Rust 1.101)
 cargo +nightly fuzz run diff_liblzma        # in fuzz/
 ```
 

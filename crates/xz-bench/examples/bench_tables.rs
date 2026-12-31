@@ -13,7 +13,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Known implementations first, in this order; any others follow by name.
-const COLUMNS: [&str; 4] = ["xz-native", "xz-native-reader", "lzma-rust2", "liblzma-c"];
+const COLUMNS: [&str; 5] = [
+    "xz-native",
+    "xz-native-reader",
+    "lzma-rust2",
+    "rscodec",
+    "liblzma-c",
+];
 
 fn find(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = fs::read_dir(dir) else {

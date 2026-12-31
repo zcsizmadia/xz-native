@@ -32,7 +32,7 @@ jobs:
       - name: Run benchmarks
         shell: bash
         run: |
-          cargo bench -p xz-bench -- --warm-up-time 1 --measurement-time 5 2>&1 | tee bench.txt
+          cargo bench -p xz-bench --features rscodec -- --warm-up-time 1 --measurement-time 5 2>&1 | tee bench.txt
           # The same tables as BENCHMARK.md (mean throughput).
           {
             echo "## ${{ matrix.name }}"
