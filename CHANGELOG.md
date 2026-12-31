@@ -23,6 +23,10 @@ Stability section. Before 1.0, a minor version could change the API.
   it. Before, a small file that declares a large dictionary, as `xz -6` files
   do, often paid for zeroing all of it: on Linux x86-64 (EPYC 7543), a new
   `XzDecoder` for each 4 KiB file is about 3x faster (#244).
+- Decoding on x86-64 is faster on data that compresses badly: literals after
+  a match no longer wait for a table load at every bit. On Linux (EPYC 7543),
+  the Silesia files take 3% less time on average, and up to 8% less
+  (`x-ray`); text is unchanged within the noise (#245).
 
 ## [1.4.0+xz.5.8.5]
 
