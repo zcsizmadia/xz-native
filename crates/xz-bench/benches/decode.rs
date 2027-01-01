@@ -1,5 +1,6 @@
-//! Decompression throughput: xz-native vs lzma-rust2 (the fastest pure-Rust
-//! crate) vs liblzma 5.8.5 (C, reference).
+//! Decompression throughput: xz-native vs lzma-rust2 (pure Rust) vs liblzma
+//! 5.8.5 (C, reference), and with `--features rscodec` (Rust 1.101) also
+//! rscodec (pure Rust, decoding only).
 
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use std::hint::black_box;
@@ -42,6 +43,13 @@ fn decode(c: &mut Criterion) {
                     out
                 })
             });
+            #[cfg(feature = "rscodec")]
+            {
+                assert_eq!(xz_bench::rscodec_decompress(&packed, data.len()), data);
+                g.bench_function(BenchmarkId::from_parameter("rscodec"), |b| {
+                    b.iter(|| xz_bench::rscodec_decompress(black_box(&packed), data.len()))
+                });
+            }
             g.bench_function(BenchmarkId::from_parameter("liblzma-c"), |b| {
                 b.iter(|| {
                     let mut out = Vec::with_capacity(data.len());

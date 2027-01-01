@@ -24,6 +24,26 @@ pub fn sample_size() -> usize {
         .unwrap_or(10)
 }
 
+/// Decodes an `.xz` file of `len` bytes with rscodec, which allocates nothing
+/// itself: a new output buffer, dictionary and decoder per call, as the other
+/// decoders allocate theirs.
+#[cfg(feature = "rscodec")]
+pub fn rscodec_decompress(packed: &[u8], len: usize) -> Vec<u8> {
+    use rscodec::stream::Status;
+    use rscodec::xz::{Decoder, Limits, dictionary_bytes};
+    let dict = dictionary_bytes(packed).unwrap().expect("Block Header");
+    let limits = Limits {
+        input_bytes: u64::MAX,
+        output_bytes: len as u64,
+    };
+    let mut out = vec![0; len];
+    let p = Decoder::new(vec![0; len.min(dict as usize)], limits)
+        .decode(packed, &mut out, usize::MAX)
+        .unwrap();
+    assert_eq!((p.status, p.written), (Status::Done, len));
+    out
+}
+
 /// Benchmark inputs. Set `XZ_BENCH_FILE` to add a real file (for example a
 /// tarball of the Silesia corpus).
 pub fn datasets() -> Vec<(String, Vec<u8>)> {

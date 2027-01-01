@@ -489,6 +489,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
+name = "rscodec"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "70d16b46896a853b26a7cac3418a9bbaa9250b582948db7c3b9e18e98d21e6ae"
+dependencies = [
+ "rscrypto",
+]
+
+[[package]]
+name = "rscrypto"
+version = "0.16.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "448cf28a919a9d518d7cf80bf47600d55a99031429f8c34930059a9ac26d8338"
+
+[[package]]
 name = "same-file"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -713,6 +728,7 @@ dependencies = [
  "liblzma",
  "liblzma-sys",
  "lzma-rust2",
+ "rscodec",
  "serde_json",
  "xz-native",
 ]
