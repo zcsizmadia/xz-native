@@ -97,6 +97,26 @@ macro_rules! first {
     };
 }
 
+/// [`first!`] with the root's probability already loaded.
+macro_rules! first_loaded {
+    ($a:literal, $b:literal) => {
+        concat!(
+            "mov $2, {sym:e}\n",
+            "movzwl 4({base}), {",
+            $b,
+            ":e}\n",
+            normalize!(),
+            calc!($a),
+            "cmovae {t0:e}, {range:e}\n",
+            "movzwl 6({base}), {t0:e}\n",
+            "cmovae {t0:e}, {",
+            $b,
+            ":e}\n",
+            finish!($a, "$-1"),
+        )
+    };
+}
+
 /// Middle step: preloads both children of the next node.
 macro_rules! middle {
     ($a:literal, $b:literal) => {
@@ -207,6 +227,57 @@ bittree_fn!(
     middle!("p0", "p1"),
     last!("p1"),
 );
+
+/// Decodes a plain literal whose coder starts at `probs`, with the value of
+/// `probs[1]` in `root`.
+///
+/// # Safety
+///
+/// As for `bittree8`.
+#[inline(always)]
+pub(super) unsafe fn literal(
+    range: &mut u32,
+    code: &mut u32,
+    input: &[u8],
+    pos: &mut usize,
+    probs: *mut u16,
+    root: u32,
+) -> u32 {
+    // SAFETY: the caller guarantees the input bytes and the tree.
+    unsafe {
+        let mut in_pos = *pos;
+        let sym: usize;
+        asm!(
+            first_loaded!("p0", "p1"),
+            middle!("p1", "p0"),
+            middle!("p0", "p1"),
+            middle!("p1", "p0"),
+            middle!("p0", "p1"),
+            middle!("p1", "p0"),
+            middle!("p0", "p1"),
+            last!("p1"),
+            range = inout(reg) *range,
+            code = inout(reg) *code,
+            t0 = out(reg) _,
+            t1 = out(reg) _,
+            p0 = inout(reg) root => _,
+            p1 = out(reg) _,
+            sym = out(reg) sym,
+            in_buf = in(reg) input.as_ptr(),
+            in_pos = inout(reg) in_pos,
+            base = in(reg) probs,
+            top = const 1 << 24,
+            off = const -2017,
+            last_sbb = const 0xFF,
+            options(att_syntax, nostack),
+        );
+        // A symbol reads at most 20 bytes and the fast path keeps FAST_MIN
+        // available, so the end of the input is never passed.
+        debug_assert!(in_pos <= input.len());
+        *pos = in_pos;
+        sym as u32
+    }
+}
 
 /// One bit of a matched literal while all bits before it equal those of the
 /// match byte. `{node}` is the index of its probability, in `{p0}`.
@@ -337,59 +408,6 @@ pub(super) unsafe fn matched_literal(
         debug_assert!(in_pos <= input.len());
         *pos = in_pos;
         sym as u32
-    }
-}
-
-/// Decodes `count` (at least 1) bits with fixed probability 1/2.
-///
-/// # Safety
-///
-/// The input must have enough bytes left (the fast path guarantees one
-/// symbol's worth; 26 direct bits read at most 4 bytes).
-#[inline(always)]
-pub(super) unsafe fn direct_bits(
-    range: &mut u32,
-    code: &mut u32,
-    input: &[u8],
-    pos: &mut usize,
-    count: u32,
-) -> u32 {
-    debug_assert!(count >= 1);
-    // SAFETY: the caller guarantees the input bytes.
-    unsafe {
-        let mut in_pos = *pos;
-        let mut dest: u32 = 0;
-        let mut count = count;
-        // As liblzma 5.8.5's `rc_direct()`: after `sub`, the carry is set
-        // when code < range (bit 0); `cmovs` keeps the flags, so
-        // `sbb $-1` adds 1 - CF, the decoded bit.
-        asm!(
-            "2:\n",
-            "add {dest:e}, {dest:e}\n",
-            normalize!(),
-            "shr $1, {range:e}\n",
-            "mov {code:e}, {t0:e}\n",
-            "sub {range:e}, {code:e}\n",
-            "cmovs {t0:e}, {code:e}\n",
-            "sbb $-1, {dest:e}\n",
-            "dec {count:e}\n",
-            "jnz 2b\n",
-            range = inout(reg) *range,
-            code = inout(reg) *code,
-            t0 = out(reg) _,
-            dest = inout(reg) dest,
-            count = inout(reg) count,
-            in_buf = in(reg) input.as_ptr(),
-            in_pos = inout(reg) in_pos,
-            top = const 1 << 24,
-            options(att_syntax, nostack),
-        );
-        let _ = count;
-        // A symbol reads at most 20 bytes and the fast path keeps FAST_MIN
-        // available, so the end of the input is never passed.
-        debug_assert!(in_pos <= input.len());
-        *pos = in_pos;
-        dest
     }
 }
 

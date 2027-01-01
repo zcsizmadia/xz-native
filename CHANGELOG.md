@@ -9,6 +9,13 @@ Stability section. Before 1.0, a minor version could change the API.
 
 ## [Unreleased]
 
+### Changed
+
+- Decompression is faster. On Linux x86-64 (EPYC 7543), the Silesia files at
+  `-6` take 5-6% less time than with 1.5.0, with one-shot decoding and when
+  streaming, the large ones at `-9` 5-6% less too, and files of 4 and 64 KiB
+  about 3% less (#245).
+
 ## [1.5.0+xz.5.8.5]
 
 Still compatible with xz/liblzma 5.8.5. Decompression is faster: many small

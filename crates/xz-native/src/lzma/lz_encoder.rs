@@ -96,7 +96,7 @@ fn read64(buf: &[u8], i: usize) -> u64 {
     not(feature = "portable")
 ))]
 #[inline(always)]
-fn prefetch<T>(p: *const T) {
+pub(super) fn prefetch<T>(p: *const T) {
     // SAFETY: prefetching is only a hint: it never faults and has no
     // observable effect, whatever the address (callers use wrapping
     // arithmetic, so no out-of-bounds pointer offsets are made).

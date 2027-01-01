@@ -241,7 +241,7 @@ fn decode_flat<B: DictBuf>(
     let mut ip = 0;
     let mut checked = start;
     loop {
-        let lim = dict.buf.next_limit(dict.pos, (dict.pos + STEP).min(target));
+        let lim = (dict.pos + STEP).min(target);
         dict.buf.grow(lim, target);
         dict.limit = lim;
         let before = (ip, dict.pos);
