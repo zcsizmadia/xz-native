@@ -9,6 +9,12 @@ Stability section. Before 1.0, a minor version could change the API.
 
 ## [Unreleased]
 
+## [1.5.1+xz.5.8.5]
+
+Still compatible with xz/liblzma 5.8.5. Decompression is faster, and a
+slowdown with many threads on Linux since 1.4.0 is fixed. No API changes; the
+compressed output is unchanged.
+
 ### Changed
 
 - Decompression is faster. On Linux x86-64 (EPYC 7543), the Silesia files at
@@ -17,7 +23,8 @@ Stability section. Before 1.0, a minor version could change the API.
   about 3% less (#245).
 - On Linux, one-shot decompression with many threads is faster again for
   files with Blocks of up to 4 MiB: 9% with 16 threads and 30% with 32 (EPYC
-  7543, 1 MiB Blocks). Since 1.4.0 it had been slower than before (#253).
+  7543, 1 MiB Blocks). Since 1.4.0 it had been slower than before. Each
+  thread uses up to 4 MiB more memory for it (#253).
 
 ## [1.5.0+xz.5.8.5]
 
@@ -605,7 +612,8 @@ First release. Compatible with xz/liblzma 5.8.4.
   the `portable` feature disables them.
 - `no_std` + `alloc` without the default `std` feature. MSRV 1.89.
 
-[Unreleased]: https://github.com/zcsizmadia/xz-native/compare/v1.5.0...HEAD
+[Unreleased]: https://github.com/zcsizmadia/xz-native/compare/v1.5.1...HEAD
+[1.5.1+xz.5.8.5]: https://github.com/zcsizmadia/xz-native/compare/v1.5.0...v1.5.1
 [1.5.0+xz.5.8.5]: https://github.com/zcsizmadia/xz-native/compare/v1.4.0...v1.5.0
 [1.4.0+xz.5.8.5]: https://github.com/zcsizmadia/xz-native/compare/v1.3.1...v1.4.0
 [1.3.1+xz.5.8.5]: https://github.com/zcsizmadia/xz-native/compare/v1.3.0...v1.3.1
