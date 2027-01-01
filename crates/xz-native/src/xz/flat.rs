@@ -17,6 +17,16 @@ use crate::lzma::{LzCodec, Progress};
 use alloc::vec;
 use alloc::vec::Vec;
 
+/// Threaded decoding: Blocks up to this size go through a buffer of the thread
+/// (see [`decode_parallel`]). Only on Linux: on Windows the extra copy made
+/// incompressible data 20-25% slower and gained nothing.
+#[cfg(feature = "std")]
+const SCRATCH_MAX: Option<usize> = if cfg!(target_os = "linux") {
+    Some(4 << 20)
+} else {
+    None
+};
+
 /// Output decoded per step before filtering and checking it.
 const STEP: usize = 256 << 10;
 /// Largest plausible LZMA compression ratio, to bound up-front allocation
@@ -473,8 +483,15 @@ fn parallel_plan(
 }
 
 /// Decodes `blocks` in parallel into `out`, which has exactly their size.
-/// Each worker decodes straight into the Block's part of `out`. Returns
-/// whether everything decoded.
+/// Returns whether everything decoded.
+///
+/// On Linux, small Blocks are decoded into a buffer that the worker reuses,
+/// then copied. Writing straight into fresh memory saves the copy, but every
+/// first write to a huge page holds the process's memory map while the kernel
+/// clears 2 MiB, and starting a thread needs the same lock. So the first
+/// workers held up the start of the others: 25% less speed with 32 threads and
+/// 1 MiB Blocks (#253). Large Blocks take long enough for that not to matter,
+/// and are decoded in place.
 #[cfg(feature = "std")]
 fn decode_parallel(
     input: &[u8],
@@ -499,13 +516,29 @@ fn decode_parallel(
         let mut spawned = 0;
         for _ in 0..threads.min(blocks.len()) {
             let r = std::thread::Builder::new().spawn_scoped(s, || {
+                let mut scratch = Vec::new();
                 loop {
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     if i >= blocks.len() || failed.load(Ordering::Relaxed) {
                         break;
                     }
                     let mut slot = slots[i].lock().unwrap();
-                    if decode_entry(input, &blocks[i], opts, &mut slot).is_err() {
+                    let len = slot.len();
+                    // Without memory for the buffer, in place works too.
+                    let r = if SCRATCH_MAX.is_some_and(|max| len <= max)
+                        && scratch
+                            .try_reserve(len.saturating_sub(scratch.len()))
+                            .is_ok()
+                    {
+                        if scratch.len() < len {
+                            scratch.resize(len, 0);
+                        }
+                        decode_entry(input, &blocks[i], opts, &mut scratch[..len])
+                            .map(|()| slot.copy_from_slice(&scratch[..len]))
+                    } else {
+                        decode_entry(input, &blocks[i], opts, &mut slot)
+                    };
+                    if r.is_err() {
                         failed.store(true, Ordering::Relaxed);
                     }
                 }
@@ -639,6 +672,42 @@ mod tests {
         let last = end as usize - 1;
         bad[last] = !bad[last];
         bad
+    }
+
+    /// Blocks on both sides of the Linux `SCRATCH_MAX` in one file, in both
+    /// orders, with more Blocks than threads so that the buffers are reused.
+    #[test]
+    #[cfg_attr(miri, ignore = "too much data for Miri")]
+    fn threads_mix_small_and_large_blocks() {
+        const LIMIT: usize = 4 << 20;
+        let data: Vec<u8> = (0..2 * LIMIT as u32 + 70_000)
+            .map(|i| ((i / 7) ^ (i >> 9)) as u8)
+            .collect();
+        let pack = |data: &[u8], block: usize| {
+            let opts = crate::EncoderOptions::preset(0)
+                .unwrap()
+                .block_size(block as u64);
+            crate::compress_with_options(data, &opts).unwrap()
+        };
+        let (head, tail) = data.split_at(LIMIT + 1);
+        // Streams of one large Block, of small ones, and of one at the limit
+        // followed by a small one.
+        let mut packed = pack(head, LIMIT + 1);
+        packed.extend(pack(&tail[..LIMIT / 4], 300_000));
+        packed.extend(pack(&tail[LIMIT / 4..], LIMIT));
+        packed.extend(pack(&data, LIMIT));
+        let expected = [&data[..], &data[..]].concat();
+        for threads in [2, 3, 8] {
+            let opts = DecoderOptions::new().threads(threads);
+            assert!(decompress_threads(&packed, &opts).unwrap() == expected);
+            let mut out = vec![0xA5; expected.len() + 40];
+            assert_eq!(
+                decompress_threads_to_slice(&packed, &opts, &mut out),
+                Ok(expected.len())
+            );
+            assert!(out[..expected.len()] == expected[..]);
+            assert!(out[expected.len()..].iter().all(|&b| b == 0xA5));
+        }
     }
 
     #[test]

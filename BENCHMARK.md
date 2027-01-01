@@ -204,34 +204,34 @@ With one thread, each library runs its single-threaded decoder.
 `examples/profile_decode` with the input dumped once
 (`XZ_PROBE_DUMP`/`XZ_PROBE_LOAD`).
 
-**Linux (EPYC 7543)**, xz-native at 018e130, pinned to the 32 cores of one
-idle NUMA node with its memory (`numactl --physcpubind=32-63 --membind=1`),
-medians of three interleaved rounds, C builds as above. Ratios are xz-native
-over the tuned 5.8.5, then over `liblzma-sys` 0.4.9 (5.8.4):
+**Linux (EPYC 7543)**, xz-native at 805f60c with the fix for [#253],
+pinned to the 32 cores of one idle NUMA node with its memory (`numactl
+--physcpubind=32-63 --membind=1`), medians of three interleaved rounds, C
+builds as above. Ratios are xz-native over the tuned 5.8.5, then over `liblzma-sys` 0.4.9 (5.8.4):
 
 | Data | Threads | xz-native | C 5.8.5, tuned | C 5.8.4, `liblzma-sys` | xz-native / tuned | xz-native / `liblzma-sys` |
 |---|---|---|---|---|---|---|
-| text | 1 | **112.0** | 108.9 | 97.3 | 1.03x | 1.15x |
-| text | 4 | **461.4** | 409.8 | 367.5 | 1.13x | 1.26x |
-| text | 8 | **898.3** | 725.7 | 660.0 | 1.24x | 1.36x |
-| text | 16 | **1574** | 1318 | 1236 | 1.19x | 1.27x |
-| text | 32 | **2319** | 1888 | 1795 | 1.23x | 1.29x |
-| binary | 1 | **104.5** | 95.4 | 89.3 | 1.10x | 1.17x |
-| binary | 4 | **423.0** | 363.3 | 341.0 | 1.16x | 1.24x |
-| binary | 8 | **809.1** | 634.7 | 598.9 | 1.27x | 1.35x |
-| binary | 16 | **1426** | 1279 | 1210 | 1.11x | 1.18x |
-| binary | 32 | **2124** | 1564 | 1518 | 1.36x | 1.40x |
+| text | 1 | **111.9** | 107.8 | 97.5 | 1.04x | 1.15x |
+| text | 4 | **456.8** | 402.6 | 374.3 | 1.13x | 1.22x |
+| text | 8 | **903.6** | 713.6 | 659.9 | 1.27x | 1.37x |
+| text | 16 | **1749** | 1321 | 1226 | 1.32x | 1.43x |
+| text | 32 | **3071** | 1832 | 1809 | 1.68x | 1.70x |
+| binary | 1 | **104.6** | 94.7 | 89.4 | 1.10x | 1.17x |
+| binary | 4 | **421.7** | 360.6 | 337.8 | 1.17x | 1.25x |
+| binary | 8 | **810.2** | 628.2 | 598.4 | 1.29x | 1.35x |
+| binary | 16 | **1510** | 1274 | 1210 | 1.19x | 1.25x |
+| binary | 32 | **2708** | 1473 | 1249 | 1.84x | 2.17x |
 
-xz-native's rounds agree within 4%. liblzma's vary more at 32 threads: the
-tuned build had one text round at less than half the speed of the others.
+xz-native's rounds agree within 3%. liblzma's vary more at 32 threads (up to
+25%).
 
-With 32 threads, xz-native is slower than it was up to 1.3.1. Since [#234]
-the workers decode straight into the shared output instead of into a buffer of
-their own, which costs 4-9% at 16 threads and about 15% at 32 on these 1 MiB
-Blocks (text, 32 threads, three rounds each: 2697-2794 MiB/s before that
-commit, 2190-2431 with it, 2175-2350 at 018e130).
+On Linux, Blocks of up to 4 MiB are decoded into a buffer of the worker and
+then copied ([#253]). From 1.4.0 to 1.5.0 the workers wrote straight into the
+fresh output. Each first write to a huge page then held the process's memory
+map while the kernel cleared 2 MiB, which delayed the start of the other
+threads: 2218-2311 MiB/s instead of 2895-3113 on text with 32 threads.
 
-[#234]: https://github.com/zcsizmadia/xz-native/pull/234
+[#253]: https://github.com/zcsizmadia/xz-native/issues/253
 
 Fresh output memory decides most of the multithreaded lead. Both decoders
 write a new 64 MiB output, and with 4 KiB pages the kernel faults it in
@@ -500,13 +500,14 @@ it on very compressible ones (`nci`, `xml`, `samba`) and ahead on others. And
 lzma-turbo, a port of 7-Zip's encoder, compresses faster there.
 
 **Multithreaded**, all 12 files as one 212 MB input (decompression: `-6` with
-4 MiB Blocks; compression: default Block sizes), 32 cores of one NUMA node:
+4 MiB Blocks, with the fix for [#253]; compression: default Block sizes), 32
+cores of one NUMA node:
 
 | Other library | Decompression, 8 / 32 threads | Compression `-1`, 8 / 32 threads | Compression `-6`, 8 / 32 threads |
 |---|---|---|---|
-| C liblzma 5.8.5, tuned | 1.21x / 1.29x | 1.35x / 1.29x | 1.03x / 1.05x |
-| lzma-turbo 0.12.6 | 1.50x / 1.43x | 1.53x / 1.68x | 0.98x / **0.83x** |
-| titanium-press 0.2.0 | 1.13x / **0.84x** | 1.15x / **0.92x** | 1.25x / **0.43x** |
+| C liblzma 5.8.5, tuned | 1.18x / 1.28x | 1.35x / 1.29x | 1.03x / 1.05x |
+| lzma-turbo 0.12.6 | 1.48x / 1.40x | 1.53x / 1.68x | 0.98x / **0.83x** |
+| titanium-press 0.2.0 | 1.11x / **0.84x** | 1.15x / **0.92x** | 1.25x / **0.43x** |
 
 At `-6` the input is only nine 24 MiB Blocks, so xz-native and liblzma can't
 use more than nine threads. titanium-press writes larger Blocks by default and

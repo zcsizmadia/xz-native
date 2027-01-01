@@ -15,6 +15,9 @@ Stability section. Before 1.0, a minor version could change the API.
   `-6` take 5-6% less time than with 1.5.0, with one-shot decoding and when
   streaming, the large ones at `-9` 5-6% less too, and files of 4 and 64 KiB
   about 3% less (#245).
+- On Linux, one-shot decompression with many threads is faster again for
+  files with Blocks of up to 4 MiB: 9% with 16 threads and 30% with 32 (EPYC
+  7543, 1 MiB Blocks). Since 1.4.0 it had been slower than before (#253).
 
 ## [1.5.0+xz.5.8.5]
 
