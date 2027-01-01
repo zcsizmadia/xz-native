@@ -166,8 +166,7 @@ impl Dict {
         let len = size.checked_add(EXTRA).ok_or(Error::MemLimit)?;
         if buf.capacity() < len {
             // Free the old memory first.
-            drop(buf);
-            buf = Vec::new();
+            drop(core::mem::take(&mut buf));
             buf.try_reserve_exact(len).map_err(|_| Error::MemLimit)?;
             crate::hugepage::hint_spare(&mut buf);
         }
