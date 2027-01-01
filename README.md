@@ -34,43 +34,54 @@ build scripts or the memory-safety risk. Sibling of the C# library
   `portable` feature selects (no `unsafe` code runs then). Every push is
   fuzzed, and the results are compared with C liblzma on millions of
   mutated files.
-- **As fast as liblzma: on x86-64, about even at single-threaded
-  decompression, faster at multithreaded decompression, compression (every
-  preset), checksums and incompressible data.** Two C
-  references: liblzma configured like its own build (fast unaligned
-  access, CLMUL CRC, assembly decoder), and older `liblzma-sys` builds
-  (`xz2`, `liblzma`), which have neither of the first two. `liblzma-sys`
-  0.4.11 turns both on for x86-64, so there the first column applies.
-  Machines, methods and full tables in [BENCHMARK.md](BENCHMARK.md):
+- **Fast.** On x86-64, the fastest single-threaded XZ decompression of whole
+  files among the Rust crates we measured (January 2027, AMD EPYC 7543), and
+  faster than C liblzma 5.8.5 with its assembly decoder. Compared with liblzma
+  it is also faster at multithreaded decompression, compression at the low
+  presets, checksums and incompressible data. Not everywhere, though: see
+  "Where others are faster" below. Two C references: liblzma configured like
+  its own build (fast unaligned access, CLMUL CRC, assembly decoder), and
+  older `liblzma-sys` builds (`xz2`, `liblzma`), which have neither of the
+  first two. `liblzma-sys` 0.4.11 turns both on for x86-64, so there the first
+  column applies. Machines, methods and full tables in
+  [BENCHMARK.md](BENCHMARK.md):
 
-  | xz-native speed / C liblzma (1.25x = 25% faster) | vs liblzma's own configuration (5.8.5; 5.8.4 for multithreaded and Windows decompression) | vs older `liblzma-sys` (0.4.9, 5.8.4; compression measured with xz-native 1.2.0 or older) |
+  | xz-native speed / C liblzma (1.25x = 25% faster) | vs liblzma's own configuration (5.8.5; 5.8.4 for Windows) | vs older `liblzma-sys` (0.4.9, 5.8.4) |
   |---|---|---|
-  | Compression, single thread, Linux, presets 0-1 | 1.33-1.58x | 1.39-1.73x |
-  | Compression, single thread, Linux, presets 6-9e | 1.10-1.81x | 1.21-2.67x |
-  | Compression, multithreaded, Linux | 1.38-1.47x at preset 1, 1.07-1.09x at 6 | 1.42-1.52x at preset 1, 1.26-1.30x at 6 |
-  | Decompression, single thread, Linux (streaming) | 0.97-1.00x (even; see BENCHMARK.md) | 1.06-1.12x |
-  | Decompression, single thread, Windows (MSVC, no assembly) | 1.24-1.36x | 1.34-1.57x |
-  | Decompression, multithreaded, Linux (one-shot) | 1.12-1.19x at 4-16 threads, 1.51-1.72x at 32 | 1.20-1.28x at 4-16 threads, 1.61-1.63x at 32 |
+  | Decompression, single thread, Linux (one-shot) | 1.02-1.15x | 1.19-1.30x |
+  | Decompression, single thread, Linux (streaming) | 1.00-1.12x | 1.17-1.28x |
+  | Decompression, single thread, Windows (MSVC, no assembly; measured before 1.5.0) | 1.24-1.36x | 1.34-1.57x |
+  | Decompression, multithreaded, Linux (one-shot, 4-32 threads) | 1.11-1.36x | 1.18-1.40x |
   | Decompression of incompressible data, Linux | 2.4x | 14x |
-  | CRC32 / CRC64, Linux (Zen 3) | 2.0x | 13-23x |
+  | Compression, single thread, Linux, presets 0-1 | 1.33-1.55x | 1.40-1.71x |
+  | Compression, single thread, Linux, presets 6-9e | 1.07-1.76x | 1.20-2.65x |
+  | Compression, multithreaded, Linux | 1.38-1.52x at preset 1, 1.06-1.10x at 6 | 1.45-1.62x at preset 1, 1.26-1.30x at 6 |
+  | CRC32 / CRC64, Linux (Zen 3) | 2.0x | 13-22x |
 
-  These numbers are from x86-64 machines. **arm64 is benchmarked only on
-  GitHub-hosted CI runners** (shared virtual machines, so trends rather than
-  reference numbers). On Linux arm64 there, decompression is faster than
-  liblzma 5.8.5, and so is compression (1.01-1.41x) except for binary data at
-  preset 6 (0.92-0.97x); see
-  [BENCHMARK.md](BENCHMARK.md#github-hosted-runners).
+  These are synthetic text, binary and random data. On the real files of the
+  Silesia corpus, xz-native decompresses 1.08x as fast as liblzma 5.8.5 at `-6`
+  (1.26-1.28x for large files at `-9`) and compresses 1.33x as fast at `-1`,
+  but only 1.01x at `-6` (0.84-1.19x depending on the file) and 1.03x at `-9`.
 
-  Compared with [lzma-rust2](https://crates.io/crates/lzma-rust2), a pure-Rust
-  crate that also compresses: 1.5-1.7x faster at decompression, and
-  1.3-1.4x at compression of text and binary data at presets 0-9 (1.5-2.6x
-  on incompressible data). xz-native also has the extreme presets (`-e`,
-  `PRESET_EXTREME`); lzma-rust2 doesn't, so they aren't in that comparison.
+  Single-threaded decompression compared with other Rust crates, whole Silesia
+  files at `-6`:
 
-  [rscodec](https://crates.io/crates/rscodec) 0.4.1, a pure-Rust decoder without
-  XZ compression, takes about 5% longer than xz-native to decompress whole files
-  and about as long for files of 4 and 64 KiB (up to 1% longer), with one-shot
-  decoding and when streaming (Silesia corpus at `-6`, EPYC 7543).
+  | [rscodec](https://crates.io/crates/rscodec) 0.4.1 | [blazing-xz](https://crates.io/crates/blazing-xz) 0.2.0 | [lzma-turbo](https://crates.io/crates/lzma-turbo) 0.12.6 | [titanium-press](https://crates.io/crates/titanium-press) 0.2.0 | [lzma-rust2](https://crates.io/crates/lzma-rust2) 0.27 | lzma-rs, xz4rust, oxiarc-lzma |
+  |---|---|---|---|---|---|
+  | 1.05-1.06x | 1.06-1.07x | 1.09x | 1.26x | 1.87-1.91x | 2.8-3.0x |
+
+  **Where others are faster:**
+
+  - arm64: rscodec decompresses 9-20% faster (GitHub-hosted runners, so a
+    trend rather than a reference number). Against liblzma 5.8.5 there,
+    xz-native is faster at decompression (1.19-1.37x) and at most
+    compression, but not for binary data at `-6` and `-9` on Linux
+    (0.91-0.94x).
+  - Small files: rscodec is level with xz-native at 4 and 64 KiB.
+  - Compression at `-6` and `-9`: lzma-turbo takes 18% and 9% less time, with
+    1.8% larger files at `-6`. It doesn't write the same bytes as liblzma.
+  - Many threads: with 32 threads, titanium-press decompresses 1.2x and
+    compresses at `-6` 2.3x as fast.
 - **Drop-in compatible.** Matches liblzma 5.8.5's behavior, including which
   corrupt files it rejects and with which error. It's checked against xz's own
   test files, the `xz` CLI and differential tests with C liblzma. The encoder
