@@ -55,7 +55,7 @@ pub(crate) trait LzCodec {
 impl LzCodec for decoder::LzmaDecoder {
     #[inline]
     fn code<B: DictBuf>(&mut self, dict: &mut Dict<B>, inp: &[u8]) -> Result<(usize, Progress)> {
-        self.decode(dict, inp)
+        self.decode(dict, inp, false)
     }
 }
 

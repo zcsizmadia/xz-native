@@ -9,6 +9,15 @@ Stability section. Before 1.0, a minor version could change the API.
 
 ## [Unreleased]
 
+## [1.5.0+xz.5.8.5]
+
+Still compatible with xz/liblzma 5.8.5. Decompression is faster: many small
+files with the push decoder, which can now be reused for the next file, and
+on x86-64 also data that compresses badly. The compressed output is
+unchanged. On Linux x86-64 (EPYC 7543), the Silesia files take 3-5% less
+time than with 1.4.0, 4 KiB files 8% less with one-shot decoding and 69%
+less with a new `XzDecoder` for each.
+
 ### Added
 
 - `XzDecoder::reset`: starts over with a new file and keeps the dictionary's
@@ -26,7 +35,12 @@ Stability section. Before 1.0, a minor version could change the API.
 - Decoding on x86-64 is faster on data that compresses badly: literals after
   a match no longer wait for a table load at every bit. On Linux (EPYC 7543),
   the Silesia files take 3% less time on average, and up to 8% less
-  (`x-ray`); text is unchanged within the noise (#245).
+  (`x-ray`); text is unchanged within the noise (#247).
+- Decoding is faster on small files and on data that is mostly literals: the
+  decoder fills its probabilities once instead of three times, keeps the
+  previous byte in a register, and finishes each LZMA2 chunk in its fast loop.
+  On Linux x86-64 (EPYC 7543), one-shot decoding of 4 KiB files takes 3-4%
+  less time on average (#250).
 
 ## [1.4.0+xz.5.8.5]
 
@@ -581,7 +595,8 @@ First release. Compatible with xz/liblzma 5.8.4.
   the `portable` feature disables them.
 - `no_std` + `alloc` without the default `std` feature. MSRV 1.89.
 
-[Unreleased]: https://github.com/zcsizmadia/xz-native/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/zcsizmadia/xz-native/compare/v1.5.0...HEAD
+[1.5.0+xz.5.8.5]: https://github.com/zcsizmadia/xz-native/compare/v1.4.0...v1.5.0
 [1.4.0+xz.5.8.5]: https://github.com/zcsizmadia/xz-native/compare/v1.3.1...v1.4.0
 [1.3.1+xz.5.8.5]: https://github.com/zcsizmadia/xz-native/compare/v1.3.0...v1.3.1
 [1.3.0+xz.5.8.5]: https://github.com/zcsizmadia/xz-native/compare/v1.2.0...v1.3.0

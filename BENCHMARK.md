@@ -1,7 +1,7 @@
 # Benchmarks
 
 xz-native compared with C liblzma (5.8.5 on the EPYC compression and
-single-thread decompression tables, 5.8.4 elsewhere), lzma-rust2 (the fastest pure-Rust
+single-thread decompression tables, 5.8.4 elsewhere), lzma-rust2 (a pure-Rust
 alternative) and the `xz` CLI. Numbers are throughput of the uncompressed
 data in MiB/s (higher is better). The fastest result in each row is in bold.
 Comparisons are speed ratios, xz-native's throughput over the other's:
