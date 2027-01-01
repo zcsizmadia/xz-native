@@ -51,7 +51,7 @@ build scripts or the memory-safety risk. Sibling of the C# library
   | Decompression, single thread, Linux (one-shot) | 1.02-1.15x | 1.19-1.30x |
   | Decompression, single thread, Linux (streaming) | 1.00-1.12x | 1.17-1.28x |
   | Decompression, single thread, Windows (MSVC, no assembly; measured before 1.5.0) | 1.24-1.36x | 1.34-1.57x |
-  | Decompression, multithreaded, Linux (one-shot, 4-32 threads) | 1.11-1.36x | 1.18-1.40x |
+  | Decompression, multithreaded, Linux (one-shot, 4-32 threads) | 1.13-1.84x | 1.22-2.17x |
   | Decompression of incompressible data, Linux | 2.4x | 14x |
   | Compression, single thread, Linux, presets 0-1 | 1.33-1.55x | 1.40-1.71x |
   | Compression, single thread, Linux, presets 6-9e | 1.07-1.76x | 1.20-2.65x |

@@ -17,6 +17,16 @@ use crate::lzma::{LzCodec, Progress};
 use alloc::vec;
 use alloc::vec::Vec;
 
+/// Threaded decoding: Blocks up to this size go through a buffer of the thread
+/// (see [`decode_parallel`]). Only on Linux: on Windows the extra copy made
+/// incompressible data 20-25% slower and gained nothing.
+#[cfg(feature = "std")]
+const SCRATCH_MAX: Option<usize> = if cfg!(target_os = "linux") {
+    Some(4 << 20)
+} else {
+    None
+};
+
 /// Output decoded per step before filtering and checking it.
 const STEP: usize = 256 << 10;
 /// Largest plausible LZMA compression ratio, to bound up-front allocation
@@ -472,9 +482,30 @@ fn parallel_plan(
     (threads >= 2).then_some((blocks, threads))
 }
 
+/// The part of `scratch` to decode a Block of `len` bytes into, or `None` to
+/// decode it in place: it is too large (see [`SCRATCH_MAX`]), or there is no
+/// memory for the buffer.
+#[cfg(feature = "std")]
+fn scratch_for(scratch: &mut Vec<u8>, len: usize) -> Option<&mut [u8]> {
+    if len > SCRATCH_MAX? {
+        return None;
+    }
+    let size = len.max(scratch.len());
+    scratch.try_reserve(size - scratch.len()).ok()?;
+    scratch.resize(size, 0);
+    Some(&mut scratch[..len])
+}
+
 /// Decodes `blocks` in parallel into `out`, which has exactly their size.
-/// Each worker decodes straight into the Block's part of `out`. Returns
-/// whether everything decoded.
+/// Returns whether everything decoded.
+///
+/// On Linux, small Blocks are decoded into a buffer that the worker reuses,
+/// then copied. Writing straight into fresh memory saves the copy, but every
+/// first write to a huge page holds the process's memory map while the kernel
+/// clears 2 MiB, and starting a thread needs the same lock. So the first
+/// workers held up the start of the others: 25% less speed with 32 threads and
+/// 1 MiB Blocks (#253). Large Blocks take long enough for that not to matter,
+/// and are decoded in place.
 #[cfg(feature = "std")]
 fn decode_parallel(
     input: &[u8],
@@ -499,13 +530,19 @@ fn decode_parallel(
         let mut spawned = 0;
         for _ in 0..threads.min(blocks.len()) {
             let r = std::thread::Builder::new().spawn_scoped(s, || {
+                let mut scratch = Vec::new();
                 loop {
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     if i >= blocks.len() || failed.load(Ordering::Relaxed) {
                         break;
                     }
                     let mut slot = slots[i].lock().unwrap();
-                    if decode_entry(input, &blocks[i], opts, &mut slot).is_err() {
+                    let r = match scratch_for(&mut scratch, slot.len()) {
+                        Some(buf) => decode_entry(input, &blocks[i], opts, buf)
+                            .map(|()| slot.copy_from_slice(buf)),
+                        None => decode_entry(input, &blocks[i], opts, &mut slot),
+                    };
+                    if r.is_err() {
                         failed.store(true, Ordering::Relaxed);
                     }
                 }
@@ -639,6 +676,62 @@ mod tests {
         let last = end as usize - 1;
         bad[last] = !bad[last];
         bad
+    }
+
+    /// Which Blocks go through the buffer changes only the speed (#253), so the
+    /// other tests can't see it.
+    #[test]
+    fn small_blocks_use_the_scratch_buffer() {
+        let linux = cfg!(target_os = "linux");
+        let mut buf = Vec::new();
+        for (len, small) in [
+            (1000, true),
+            (10, true),
+            (4_194_304, true),
+            (4_194_305, false),
+        ] {
+            let part = scratch_for(&mut buf, len).map(|b| b.len());
+            assert_eq!(part, (linux && small).then_some(len), "{len}");
+        }
+        // It grows to the largest Block and no further.
+        assert_eq!(buf.len(), if linux { 4_194_304 } else { 0 });
+        assert!(buf.capacity() < 4_194_304 + 1000);
+    }
+
+    /// Blocks on both sides of the Linux `SCRATCH_MAX` in one file, in both
+    /// orders, with more Blocks than threads so that the buffers are reused.
+    #[test]
+    #[cfg_attr(miri, ignore = "too much data for Miri")]
+    fn threads_mix_small_and_large_blocks() {
+        const LIMIT: usize = 4 << 20;
+        let data: Vec<u8> = (0..2 * LIMIT as u32 + 70_000)
+            .map(|i| ((i / 7) ^ (i >> 9)) as u8)
+            .collect();
+        let pack = |data: &[u8], block: usize| {
+            let opts = crate::EncoderOptions::preset(0)
+                .unwrap()
+                .block_size(block as u64);
+            crate::compress_with_options(data, &opts).unwrap()
+        };
+        let (head, tail) = data.split_at(LIMIT + 1);
+        // Streams of one large Block, of small ones, and of one at the limit
+        // followed by a small one.
+        let mut packed = pack(head, LIMIT + 1);
+        packed.extend(pack(&tail[..LIMIT / 4], 300_000));
+        packed.extend(pack(&tail[LIMIT / 4..], LIMIT));
+        packed.extend(pack(&data, LIMIT));
+        let expected = [&data[..], &data[..]].concat();
+        for threads in [2, 3, 8] {
+            let opts = DecoderOptions::new().threads(threads);
+            assert!(decompress_threads(&packed, &opts).unwrap() == expected);
+            let mut out = vec![0xA5; expected.len() + 40];
+            assert_eq!(
+                decompress_threads_to_slice(&packed, &opts, &mut out),
+                Ok(expected.len())
+            );
+            assert!(out[..expected.len()] == expected[..]);
+            assert!(out[expected.len()..].iter().all(|&b| b == 0xA5));
+        }
     }
 
     #[test]
