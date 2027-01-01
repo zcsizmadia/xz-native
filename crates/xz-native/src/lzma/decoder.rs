@@ -14,7 +14,7 @@
 //!   the probabilities are rolled back and the bytes are kept for the next
 //!   call. Nothing is written to the dictionary until a symbol is complete.
 
-use super::dict::{Dict, DictBuf, EXTRA as DICT_EXTRA};
+use super::dict::{Dict, DictBuf};
 use super::{LzmaProps, NUM_STATES};
 use crate::error::{Error, Result};
 use alloc::boxed::Box;
@@ -131,10 +131,12 @@ enum Sym {
 struct Locals {
     state: usize,
     reps: [u32; 4],
-    /// After a literal in the fast path: 256 times the position plus the
-    /// byte before it, which the next literal's coder depends on. Reading
-    /// that byte back from the dictionary would wait for its store.
-    after_literal: u32,
+    /// In the fast path: the index of the coder of a literal that may come
+    /// next. It is ready before the bit that tells whether one comes, which
+    /// is often mispredicted.
+    coder: usize,
+    /// The first probability of that coder's plain tree.
+    root: u32,
 }
 
 /// Range decoder input with the read position.
@@ -423,34 +425,50 @@ fn align_bits<const SAFE: bool>(
     Ok(sym)
 }
 
+/// Decodes `count` (at least 1) bits with fixed probability 1/2.
+/// (Dividing for them is an idea from the blazing-xz crate.)
 #[inline(always)]
 fn direct_bits<const SAFE: bool>(
     rc: &mut Rc,
     inp: &mut Input<'_, SAFE>,
-    count: u32,
+    mut count: u32,
 ) -> core::result::Result<u32, Stop> {
-    #[cfg(all(target_arch = "x86_64", not(feature = "portable"), not(miri)))]
-    if !SAFE && count > 0 {
-        // SAFETY: the fast path has at least FAST_MIN input bytes left, more
-        // than the 26 direct bits a distance can have.
-        #[allow(unsafe_code)]
-        return Ok(unsafe {
-            super::x86_asm::direct_bits(&mut rc.range, &mut rc.code, inp.buf, &mut inp.pos, count)
-        });
-    }
+    debug_assert!(count >= 1);
     let mut v = 0u32;
-    for _ in 0..count {
+    // One bit at a time up to the next normalization. In corrupt data the code
+    // can be above the range; then, as in the safe path, all bits go this way.
+    while SAFE || rc.range >= TOP || rc.code >= rc.range {
         inp.normalize(rc)?;
         rc.range >>= 1;
-        let t = rc.code.wrapping_sub(rc.range);
-        // mask is all ones if the bit is 0
-        let mask = 0u32.wrapping_sub(t >> 31);
-        rc.code = t.wrapping_add(rc.range & mask);
-        v = (v << 1) + mask.wrapping_add(1);
+        let one = rc.code >= rc.range;
+        rc.code = select_unpredictable(one, rc.code.wrapping_sub(rc.range), rc.code);
+        v = (v << 1) + one as u32;
+        count -= 1;
+        if count == 0 {
+            return Ok(v);
+        }
     }
-    Ok(v)
+    // After a normalization the low 8 bits of the range are 0, so halving it up
+    // to 8 times is exact, and a division gives that many bits at once. Then the
+    // range needs the next normalization, and the code stays below the range.
+    // (One bit at a time may need it earlier, which gives the same.)
+    loop {
+        inp.normalize(rc)?;
+        let n = count.min(8);
+        rc.range >>= n;
+        let bits = rc.code / rc.range;
+        rc.code -= bits * rc.range;
+        v = (v << n) + bits;
+        count -= n;
+        if count == 0 {
+            return Ok(v);
+        }
+    }
 }
 
+/// Decodes a length. Also returns which tree the slot of a distance after it
+/// uses, which for all but the shortest lengths doesn't depend on the last
+/// bits.
 #[inline(always)]
 fn len_decode<const SAFE: bool>(
     rc: &mut Rc,
@@ -459,17 +477,18 @@ fn len_decode<const SAFE: bool>(
     undo: &mut Undo,
     base: usize,
     pos_state: usize,
-) -> core::result::Result<u32, Stop> {
+) -> core::result::Result<(u32, usize), Stop> {
     if bit(rc, inp, probs, undo, base + LEN_CHOICE)? == 0 {
-        Ok(MATCH_LEN_MIN
-            + bittree::<SAFE, 3>(rc, inp, probs, undo, base + LEN_LOW + pos_state * 8)?)
-    } else if bit(rc, inp, probs, undo, base + LEN_CHOICE2)? == 0 {
-        Ok(MATCH_LEN_MIN
-            + 8
-            + bittree::<SAFE, 3>(rc, inp, probs, undo, base + LEN_MID + pos_state * 8)?)
-    } else {
-        Ok(MATCH_LEN_MIN + 16 + bittree::<SAFE, 8>(rc, inp, probs, undo, base + LEN_HIGH)?)
+        let low = bittree::<SAFE, 3>(rc, inp, probs, undo, base + LEN_LOW + pos_state * 8)?;
+        let dist_state = low.min(DIST_STATES as u32 - 1) as usize;
+        return Ok((MATCH_LEN_MIN + low, dist_state));
     }
+    let len = if bit(rc, inp, probs, undo, base + LEN_CHOICE2)? == 0 {
+        8 + bittree::<SAFE, 3>(rc, inp, probs, undo, base + LEN_MID + pos_state * 8)?
+    } else {
+        16 + bittree::<SAFE, 8>(rc, inp, probs, undo, base + LEN_HIGH)?
+    };
+    Ok((MATCH_LEN_MIN + len, DIST_STATES - 1))
 }
 
 /// What selects a literal coder: 256 times the position plus the previous
@@ -479,11 +498,40 @@ fn position_and_previous<B: DictBuf>(dict: &Dict<B>) -> u32 {
     ((dict.pos as u32) << 8) + dict.get0() as u32
 }
 
+/// Starts loading the source of a match whose distance is known except for
+/// the low 4 bits: its first line and the one with the byte after its end,
+/// which a literal after the match needs. Far sources are often not in the
+/// cache.
+#[inline(always)]
+fn prefetch_source<B: DictBuf>(dict: &Dict<B>, distance: u32, len: u32) {
+    #[cfg(all(
+        any(target_arch = "x86_64", target_arch = "aarch64"),
+        not(feature = "portable")
+    ))]
+    {
+        // Only a hint, so a wrapped or invalid distance doesn't matter.
+        let first = dict
+            .buf
+            .as_ptr()
+            .wrapping_add(dict.pos)
+            .wrapping_sub(distance as usize + 16);
+        super::lz_encoder::prefetch(first);
+        super::lz_encoder::prefetch(first.wrapping_add(15 + len as usize));
+    }
+    #[cfg(not(all(
+        any(target_arch = "x86_64", target_arch = "aarch64"),
+        not(feature = "portable")
+    )))]
+    let _ = (dict, distance, len);
+}
+
 /// Writes a decoded literal and updates the state.
 #[inline(always)]
-fn finish_literal<B: DictBuf>(
+fn finish_literal<const SAFE: bool, B: DictBuf>(
     st: &mut Locals,
     dict: &mut Dict<B>,
+    probs: &Probs,
+    p: Params,
     byte: u32,
     at_limit: bool,
 ) -> core::result::Result<Sym, Stop> {
@@ -499,7 +547,10 @@ fn finish_literal<B: DictBuf>(
         state - 6
     };
     dict.put(byte as u8);
-    st.after_literal = ((dict.pos as u32) << 8) + byte;
+    if !SAFE {
+        st.coder = p.literal_coder(((dict.pos as u32) << 8) + byte);
+        st.root = prob(probs, st.coder + 1);
+    }
     Ok(Sym::Out(0))
 }
 
@@ -509,6 +560,14 @@ struct Params {
     lc: u32,
     literal_mask: u32,
     pos_mask: usize,
+}
+
+impl Params {
+    /// Index of the literal coder after [`position_and_previous`].
+    #[inline(always)]
+    fn literal_coder(self, pos_prev: u32) -> usize {
+        LITERAL + 3 * ((pos_prev & self.literal_mask) << self.lc) as usize
+    }
 }
 
 /// Decodes one complete LZMA symbol and applies it to the dictionary.
@@ -541,15 +600,32 @@ fn symbol<const SAFE: bool, B: DictBuf>(
     )? == 0
     {
         // Literal
-        // States below 7 follow a literal.
-        let pos_prev = if !SAFE && state < 7 {
-            debug_assert_eq!(st.after_literal, position_and_previous(dict));
-            st.after_literal
+        let base = if SAFE {
+            p.literal_coder(position_and_previous(dict))
         } else {
-            position_and_previous(dict)
+            debug_assert_eq!(st.coder, p.literal_coder(position_and_previous(dict)));
+            st.coder
         };
-        let ctx = (pos_prev & p.literal_mask) << p.lc;
-        let base = LITERAL + 3 * ctx as usize;
+        #[cfg(all(target_arch = "x86_64", not(feature = "portable"), not(miri)))]
+        if !SAFE && state < 7 {
+            debug_assert!(base + 0x300 <= PROBS_SIZE);
+            debug_assert_eq!(st.root, prob(probs, base + 1));
+            // SAFETY: the literal coder is inside `probs` (see `prob`), and
+            // the fast path has at least FAST_MIN input bytes left.
+            #[allow(unsafe_code)]
+            let byte = unsafe {
+                let p = probs.as_mut_ptr().add(base);
+                super::x86_asm::literal(
+                    &mut rc.range,
+                    &mut rc.code,
+                    inp.buf,
+                    &mut inp.pos,
+                    p,
+                    st.root,
+                )
+            };
+            return finish_literal::<SAFE, B>(st, dict, probs, p, byte, at_limit);
+        }
         let byte = if state < 7 {
             bittree::<SAFE, 8>(rc, inp, probs, undo, base)?
         } else {
@@ -572,7 +648,7 @@ fn symbol<const SAFE: bool, B: DictBuf>(
                         dict.get(st.reps[0]) as u32,
                     )
                 };
-                return finish_literal(st, dict, byte, at_limit);
+                return finish_literal::<SAFE, B>(st, dict, probs, p, byte, at_limit);
             }
             let mut match_byte = dict.get(st.reps[0]) as u32;
             let mut sym = 1u32;
@@ -593,14 +669,14 @@ fn symbol<const SAFE: bool, B: DictBuf>(
             }
             literal_tail(rc, inp, probs, undo, base, sym)? - 0x100
         };
-        return finish_literal(st, dict, byte, at_limit);
+        return finish_literal::<SAFE, B>(st, dict, probs, p, byte, at_limit);
     }
 
     let len;
     if bit(rc, inp, probs, undo, IS_REP + state)? == 0 {
         // Simple match
-        len = len_decode(rc, inp, probs, undo, LEN, pos_state)?;
-        let dist_state = (len - MATCH_LEN_MIN).min(DIST_STATES as u32 - 1) as usize;
+        let dist_state;
+        (len, dist_state) = len_decode(rc, inp, probs, undo, LEN, pos_state)?;
         let slot = bittree::<SAFE, 6>(rc, inp, probs, undo, DIST_SLOT + dist_state * DIST_SLOTS)?;
         let dist = if slot < DIST_MODEL_START {
             slot
@@ -618,6 +694,9 @@ fn symbol<const SAFE: bool, B: DictBuf>(
                 )?
             } else {
                 let d = base + (direct_bits(rc, inp, limit - ALIGN_BITS)? << ALIGN_BITS);
+                if !SAFE {
+                    prefetch_source(dict, d, len);
+                }
                 // Can wrap only for the end marker.
                 d.wrapping_add(align_bits(rc, inp, probs, undo)?)
             }
@@ -635,7 +714,7 @@ fn symbol<const SAFE: bool, B: DictBuf>(
         st.state = if state < 7 { 7 } else { 10 };
         st.reps = [dist, st.reps[0], st.reps[1], st.reps[2]];
     } else {
-        if dict.full() == 0 {
+        if dict.is_empty() {
             return Err(Stop::Data);
         }
         if bit(rc, inp, probs, undo, IS_REP0 + state)? == 0 {
@@ -654,6 +733,10 @@ fn symbol<const SAFE: bool, B: DictBuf>(
                 st.state = if state < 7 { 9 } else { 11 };
                 let b = dict.get(st.reps[0]);
                 dict.put(b);
+                if !SAFE {
+                    st.coder = p.literal_coder(((dict.pos as u32) << 8) + b as u32);
+                    st.root = prob(probs, st.coder + 1);
+                }
                 return Ok(Sym::Out(0));
             }
         } else {
@@ -666,13 +749,18 @@ fn symbol<const SAFE: bool, B: DictBuf>(
                 [r[3], r[0], r[1], r[2]]
             };
         }
-        len = len_decode(rc, inp, probs, undo, REP_LEN, pos_state)?;
+        (len, _) = len_decode(rc, inp, probs, undo, REP_LEN, pos_state)?;
         if at_limit {
             return Err(Stop::Data);
         }
         st.state = if state < 7 { 8 } else { 11 };
     }
-    Ok(Sym::Out(dict.repeat(st.reps[0], len)))
+    let left = dict.repeat(st.reps[0], len);
+    if !SAFE {
+        st.coder = p.literal_coder(((dict.pos as u32) << 8) + dict.buf[dict.pos - 1] as u32);
+        st.root = prob(probs, st.coder + 1);
+    }
+    Ok(Sym::Out(left))
 }
 
 /// Streaming LZMA decoder state.
@@ -739,7 +827,8 @@ impl LzmaDecoder {
             st: Locals {
                 state: 0,
                 reps: [0; 4],
-                after_literal: 0,
+                coder: 0,
+                root: 0,
             },
             rc: Rc {
                 range: u32::MAX,
@@ -776,7 +865,8 @@ impl LzmaDecoder {
         self.st = Locals {
             state: 0,
             reps: [0; 4],
-            after_literal: 0,
+            coder: 0,
+            root: 0,
         };
         self.reset_rc();
     }
@@ -916,13 +1006,7 @@ impl LzmaDecoder {
                 }
             }
 
-            // The fast loop needs the over-copy slack after the limit, which
-            // only the end of a caller's slice doesn't have.
-            if !at_limit
-                && self.tmp_len == 0
-                && (ends || inp.len() - *ip >= FAST_MIN)
-                && dict.buf.len() - dict.limit >= DICT_EXTRA
-            {
+            if !at_limit && self.tmp_len == 0 && (ends || inp.len() - *ip >= FAST_MIN) {
                 let n = inp.len() - *ip;
                 if n < FAST_MIN {
                     // The last symbols: the fast loop goes on in a copy with
@@ -1017,7 +1101,6 @@ impl LzmaDecoder {
 
     /// Decodes symbols while plenty of input is available. Returns `None` to
     /// continue in the caller's loop, or the final progress.
-    #[inline(never)]
     fn run_fast<B: DictBuf>(
         &mut self,
         dict: &mut Dict<B>,
@@ -1025,19 +1108,33 @@ impl LzmaDecoder {
         ip: &mut usize,
         eopm_valid: bool,
     ) -> Result<Option<Progress>> {
+        let (r, pos) = self.fast_loop(dict.view(), inp, ip, eopm_valid);
+        dict.pos = pos;
+        r
+    }
+
+    /// [`Self::run_fast`]. Also returns the new position in the dictionary.
+    #[inline(never)]
+    fn fast_loop(
+        &mut self,
+        mut dict: Dict<&mut [u8]>,
+        inp: &[u8],
+        ip: &mut usize,
+        eopm_valid: bool,
+    ) -> (Result<Option<Progress>>, usize) {
+        let dict = &mut dict;
         let mut rc = self.rc;
         let mut st = self.st;
-        st.after_literal = position_and_previous(dict);
+        st.coder = self.params.literal_coder(position_and_previous(dict));
+        st.root = prob(&self.probs, st.coder + 1);
         let params = self.params;
         let fast_end = inp.len() - FAST_MIN;
-        // Checked by the caller; stating it lets
-        // the compiler drop the bounds checks of `put` and `get0` below.
-        assert!(dict.limit <= dict.buf.len().saturating_sub(DICT_EXTRA));
+        assert!(dict.limit <= dict.buf.len());
         let mut input = Input::<false> { buf: inp, pos: *ip };
         let mut undo = Undo::new();
         let mut out = None;
         while input.pos <= fast_end && dict.pos < dict.limit {
-            match symbol::<false, B>(
+            match symbol::<false, &mut [u8]>(
                 &mut rc,
                 &mut input,
                 &mut self.probs,
@@ -1062,7 +1159,7 @@ impl LzmaDecoder {
                     self.rc = rc;
                     self.st = st;
                     *ip = input.pos;
-                    return Err(e.into());
+                    return (Err(e.into()), dict.pos);
                 }
             }
         }
@@ -1070,19 +1167,66 @@ impl LzmaDecoder {
         self.st = st;
         *ip = input.pos;
         if self.eopm_seen {
-            return Ok(Some(match self.try_finish(inp, ip) {
-                None => Progress::Ok,
-                Some(true) => Progress::End,
-                Some(false) => return Err(Error::Data),
-            }));
+            let r = match self.try_finish(inp, ip) {
+                None => Ok(Some(Progress::Ok)),
+                Some(true) => Ok(Some(Progress::End)),
+                Some(false) => Err(Error::Data),
+            };
+            return (r, dict.pos);
         }
-        Ok(out)
+        (Ok(out), dict.pos)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Direct bits by division must give the bits, the range decoder and the
+    /// input position of one bit at a time, after the normalization that
+    /// follows.
+    #[test]
+    fn divided_direct_bits_match_single_bits() {
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut random = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for k in 0..if cfg!(miri) { 500 } else { 400_000 } {
+            let n = 1 + k % 26;
+            let (a, b) = (random(), random());
+            let mut buf = [0; 24];
+            for c in buf.chunks_exact_mut(8) {
+                c.copy_from_slice(&random().to_le_bytes());
+            }
+            // Ranges of every size from 2^16, the smallest after a bit with
+            // a probability.
+            let range = ((a as u32) | 1 << 31) >> ((a >> 32) % 16);
+            let code = match b >> 61 {
+                0 => 0,
+                1 => range - 1,
+                2 => range / 2,
+                // Corrupt data.
+                3 => range.saturating_add((b as u32) >> 8),
+                _ => b as u32 % range,
+            };
+            let (mut rc, mut rc1) = (Rc { range, code }, Rc { range, code });
+            let mut inp = Input::<false> { buf: &buf, pos: 3 };
+            let mut inp1 = Input::<true> { buf: &buf, pos: 3 };
+            let v = direct_bits(&mut rc, &mut inp, n).unwrap();
+            let v1 = direct_bits(&mut rc1, &mut inp1, n).unwrap();
+            // What follows, the align bits, starts with this.
+            inp.normalize(&mut rc).unwrap();
+            inp1.normalize(&mut rc1).unwrap();
+            assert_eq!(
+                (v, rc.range, rc.code, inp.pos),
+                (v1, rc1.range, rc1.code, inp1.pos),
+                "{range:#x} {code:#x} {n}"
+            );
+        }
+    }
 
     #[test]
     fn single_formula_update_matches_both_branches() {

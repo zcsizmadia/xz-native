@@ -36,7 +36,7 @@ and `xz` 5.8.4 is in `/ucrt64/bin`.
   (`check/x86.rs`, `check/aarch64.rs`), the x86-64 decoder assembly
   (`lzma/x86_asm.rs`, a port of liblzma's range decoder asm), a few
   hot-path reads in `lzma/decoder.rs`, the prefetch hints of the binary
-  tree match finder in `lzma/lz_encoder.rs`, and the Linux huge page hint
+  tree match finder in `lzma/lz_encoder.rs` (also used by the decoder), and the Linux huge page hint
   for large buffers (`madvise`, the only OS call) in `hugepage.rs`, each
   with a SAFETY comment
   and debug assertions. New `unsafe` needs a benchmark showing the gain and must keep

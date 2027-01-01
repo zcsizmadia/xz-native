@@ -55,8 +55,6 @@ pub(crate) trait DictBuf: DerefMut<Target = [u8]> {
     fn append(&mut self, data: &[u8]);
     /// Zero-fills up to `len`, if the storage can grow.
     fn zero_to(&mut self, len: usize);
-    /// The limit to decode to next, from `pos` towards `limit`.
-    fn next_limit(&self, pos: usize, limit: usize) -> usize;
 }
 
 impl DictBuf for Vec<u8> {
@@ -83,11 +81,6 @@ impl DictBuf for Vec<u8> {
             self.resize(len, 0);
         }
     }
-
-    #[inline]
-    fn next_limit(&self, _pos: usize, limit: usize) -> usize {
-        limit
-    }
 }
 
 impl DictBuf for &mut [u8] {
@@ -103,14 +96,6 @@ impl DictBuf for &mut [u8] {
 
     #[inline]
     fn zero_to(&mut self, _len: usize) {}
-
-    /// Stops [`EXTRA`] bytes before the end first, as the fast decoding loop
-    /// needs that slack; the checked path decodes the rest.
-    #[inline]
-    fn next_limit(&self, pos: usize, limit: usize) -> usize {
-        let fast = self.len().saturating_sub(EXTRA);
-        if pos < fast { limit.min(fast) } else { limit }
-    }
 }
 
 #[derive(Debug)]
@@ -125,7 +110,6 @@ pub(crate) struct Dict<B = Vec<u8>> {
     /// Dictionary size, rounded like liblzma: the most history a match can
     /// reach.
     cap: usize,
-    has_wrapped: bool,
     /// Set by the LZMA2 decoder; the driver resets after flushing.
     pub(crate) need_reset: bool,
     /// Position of the oldest byte after the last reset.
@@ -177,7 +161,6 @@ impl Dict {
             limit: INIT_POS,
             size,
             cap,
-            has_wrapped: false,
             need_reset: false,
             base: INIT_POS,
             zero_prev: usize::MAX,
@@ -236,11 +219,29 @@ impl<B: DictBuf> Dict<B> {
             limit: start,
             size: usize::MAX,
             cap: usize::try_from(rounded(dict_size)).unwrap_or(usize::MAX),
-            has_wrapped: false,
             need_reset: false,
             base: start,
             zero_prev: start,
             flat: true,
+        }
+    }
+
+    /// The same dictionary over a borrowed buffer, for the fast decoding
+    /// loop: as a local variable, its fields can stay in registers, while
+    /// those of `self` would have to be loaded again after each write to the
+    /// buffer. The caller takes the position back.
+    #[inline(always)]
+    pub(crate) fn view(&mut self) -> Dict<&mut [u8]> {
+        Dict {
+            pos: self.pos,
+            limit: self.limit,
+            size: self.size,
+            cap: self.cap,
+            need_reset: self.need_reset,
+            base: self.base,
+            zero_prev: self.zero_prev,
+            flat: self.flat,
+            buf: &mut self.buf,
         }
     }
 
@@ -255,9 +256,9 @@ impl<B: DictBuf> Dict<B> {
             self.zero_prev = self.pos;
         } else {
             self.pos = INIT_POS;
+            self.base = INIT_POS;
             self.buf[INIT_POS - 1] = 0;
         }
-        self.has_wrapped = false;
         self.need_reset = false;
     }
 
@@ -267,7 +268,8 @@ impl<B: DictBuf> Dict<B> {
         if self.pos == self.size {
             self.buf.copy_within(self.size - REPEAT_MAX..self.size, 0);
             self.pos = REPEAT_MAX;
-            self.has_wrapped = true;
+            // From now on the whole dictionary is valid: see `full`.
+            self.base = REPEAT_MAX.wrapping_sub(self.cap);
         }
     }
 
@@ -275,11 +277,13 @@ impl<B: DictBuf> Dict<B> {
     /// Computed when needed (once per match) rather than updated per byte.
     #[inline(always)]
     pub(crate) fn full(&self) -> usize {
-        if self.has_wrapped {
-            self.cap
-        } else {
-            (self.pos - self.base).min(self.cap)
-        }
+        self.pos.wrapping_sub(self.base).min(self.cap)
+    }
+
+    /// Whether there is no history, `full() == 0`.
+    #[inline(always)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.pos == self.base
     }
 
     /// Byte at `distance + 1` bytes back.
@@ -370,9 +374,10 @@ impl<B: DictBuf> Dict<B> {
         n
     }
 
-    /// Makes `buf[pos..limit + EXTRA]` writable for the LZMA decoder (only a
-    /// flat buffer can be shorter, and near the end of a slice it stays so): the slack lets [`Dict::repeat`] over-copy
-    /// up to the limit. The flat caller truncates the output afterwards.
+    /// Makes `buf[pos..limit + EXTRA]` writable for the LZMA decoder. Only a
+    /// flat buffer can be shorter, and near the end of a slice it stays so. The
+    /// slack lets [`Dict::repeat`] over-copy up to the limit. The flat caller
+    /// truncates the output afterwards.
     #[inline]
     pub(crate) fn init_to_limit(&mut self) {
         self.buf.zero_to(self.limit + EXTRA);
