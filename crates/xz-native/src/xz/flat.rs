@@ -482,6 +482,20 @@ fn parallel_plan(
     (threads >= 2).then_some((blocks, threads))
 }
 
+/// The part of `scratch` to decode a Block of `len` bytes into, or `None` to
+/// decode it in place: it is too large (see [`SCRATCH_MAX`]), or there is no
+/// memory for the buffer.
+#[cfg(feature = "std")]
+fn scratch_for(scratch: &mut Vec<u8>, len: usize) -> Option<&mut [u8]> {
+    if len > SCRATCH_MAX? {
+        return None;
+    }
+    let size = len.max(scratch.len());
+    scratch.try_reserve(size - scratch.len()).ok()?;
+    scratch.resize(size, 0);
+    Some(&mut scratch[..len])
+}
+
 /// Decodes `blocks` in parallel into `out`, which has exactly their size.
 /// Returns whether everything decoded.
 ///
@@ -523,20 +537,10 @@ fn decode_parallel(
                         break;
                     }
                     let mut slot = slots[i].lock().unwrap();
-                    let len = slot.len();
-                    // Without memory for the buffer, in place works too.
-                    let r = if SCRATCH_MAX.is_some_and(|max| len <= max)
-                        && scratch
-                            .try_reserve(len.saturating_sub(scratch.len()))
-                            .is_ok()
-                    {
-                        if scratch.len() < len {
-                            scratch.resize(len, 0);
-                        }
-                        decode_entry(input, &blocks[i], opts, &mut scratch[..len])
-                            .map(|()| slot.copy_from_slice(&scratch[..len]))
-                    } else {
-                        decode_entry(input, &blocks[i], opts, &mut slot)
+                    let r = match scratch_for(&mut scratch, slot.len()) {
+                        Some(buf) => decode_entry(input, &blocks[i], opts, buf)
+                            .map(|()| slot.copy_from_slice(buf)),
+                        None => decode_entry(input, &blocks[i], opts, &mut slot),
                     };
                     if r.is_err() {
                         failed.store(true, Ordering::Relaxed);
@@ -672,6 +676,26 @@ mod tests {
         let last = end as usize - 1;
         bad[last] = !bad[last];
         bad
+    }
+
+    /// Which Blocks go through the buffer changes only the speed (#253), so the
+    /// other tests can't see it.
+    #[test]
+    fn small_blocks_use_the_scratch_buffer() {
+        let linux = cfg!(target_os = "linux");
+        let mut buf = Vec::new();
+        for (len, small) in [
+            (1000, true),
+            (10, true),
+            (4_194_304, true),
+            (4_194_305, false),
+        ] {
+            let part = scratch_for(&mut buf, len).map(|b| b.len());
+            assert_eq!(part, (linux && small).then_some(len), "{len}");
+        }
+        // It grows to the largest Block and no further.
+        assert_eq!(buf.len(), if linux { 4_194_304 } else { 0 });
+        assert!(buf.capacity() < 4_194_304 + 1000);
     }
 
     /// Blocks on both sides of the Linux `SCRATCH_MAX` in one file, in both
