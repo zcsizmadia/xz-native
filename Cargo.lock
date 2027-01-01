@@ -722,7 +722,7 @@ dependencies = [
 
 [[package]]
 name = "xz-bench"
-version = "1.5.0+xz.5.8.5"
+version = "1.5.1+xz.5.8.5"
 dependencies = [
  "criterion",
  "liblzma",
@@ -735,7 +735,7 @@ dependencies = [
 
 [[package]]
 name = "xz-native"
-version = "1.5.0+xz.5.8.5"
+version = "1.5.1+xz.5.8.5"
 dependencies = [
  "futures",
  "futures-io",
@@ -744,7 +744,7 @@ dependencies = [
 
 [[package]]
 name = "xz-native-cli"
-version = "1.5.0+xz.5.8.5"
+version = "1.5.1+xz.5.8.5"
 dependencies = [
  "libc",
  "signal-hook",
