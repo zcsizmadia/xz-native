@@ -8,6 +8,8 @@ publish = false
 [dependencies]
 base = { package = "xz-native-base", path = "../_v/base" }
 base2 = { package = "xz-native-base2", path = "../_v/base2" }
+c1 = { package = "xz-native-c1", path = "../_v/c1" }
+c2 = { package = "xz-native-c2", path = "../_v/c2" }
 cand = { package = "xz-native-cand", path = "../_v/cand" }
 rscodec = { version = "=0.4.1", default-features = false, features = ["std", "xz"] }
 liblzma = { version = "0.4.9", features = ["static"] }

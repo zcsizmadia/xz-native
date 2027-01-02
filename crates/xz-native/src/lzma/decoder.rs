@@ -56,7 +56,7 @@ const ALIGN: usize = DIST_SPECIAL + FULL_DISTANCES - DIST_MODEL_END as usize;
 const LEN: usize = ALIGN + (1 << ALIGN_BITS);
 const LEN_SIZE: usize = 2 + 2 * POS_STATES_MAX * 8 + 256;
 const REP_LEN: usize = LEN + LEN_SIZE;
-const LITERAL: usize = REP_LEN + LEN_SIZE;
+pub(super) const LITERAL: usize = REP_LEN + LEN_SIZE;
 /// Probability array size for the largest supported lc + lp (4).
 const PROBS_SIZE: usize = LITERAL + (LITERAL_CODER_SIZE << 4);
 
@@ -550,6 +550,17 @@ fn prefetch_source<B: DictBuf>(dict: &Dict<B>, distance: u32, len: u32) {
     let _ = (dict, distance, len);
 }
 
+#[inline(always)]
+fn state_after_literal(state: usize) -> usize {
+    if state < 4 {
+        0
+    } else if state < 10 {
+        state - 3
+    } else {
+        state - 6
+    }
+}
+
 /// Writes a decoded literal and updates the state.
 #[inline(always)]
 fn finish_literal<const SAFE: bool, B: DictBuf>(
@@ -563,14 +574,7 @@ fn finish_literal<const SAFE: bool, B: DictBuf>(
     if at_limit {
         return Err(Stop::Data);
     }
-    let state = st.state;
-    st.state = if state < 4 {
-        0
-    } else if state < 10 {
-        state - 3
-    } else {
-        state - 6
-    };
+    st.state = state_after_literal(st.state);
     dict.put(byte as u8);
     if !SAFE {
         st.coder = p.literal_coder(((dict.pos as u32) << 8) + byte);
@@ -631,11 +635,49 @@ fn symbol<const SAFE: bool, B: DictBuf>(
             debug_assert_eq!(st.coder, p.literal_coder(position_and_previous(dict)));
             st.coder
         };
-        #[cfg(all(
-            any(target_arch = "x86_64", target_arch = "aarch64"),
-            not(feature = "portable"),
-            not(miri)
-        ))]
+        #[cfg(all(target_arch = "aarch64", not(feature = "portable"), not(miri)))]
+        if !SAFE {
+            debug_assert!(base + 0x300 <= PROBS_SIZE);
+            debug_assert_eq!(st.root, prob(probs, base + 1));
+            let match_byte = if state < 7 {
+                None
+            } else {
+                Some(dict.get(st.reps[0]) as u32)
+            };
+            // SAFETY: the literal coder is inside `probs` (see `prob`), and so
+            // is the next one, which `mask` and `lc` select as in
+            // `Params::literal_coder`. The fast path has at least FAST_MIN input
+            // bytes left. `reset` asserts lc <= 4.
+            #[allow(unsafe_code)]
+            let (byte, coder, root) = unsafe {
+                super::range_asm::literal_and_next(
+                    &mut rc.range,
+                    &mut rc.code,
+                    inp.buf,
+                    &mut inp.pos,
+                    probs.as_mut_ptr(),
+                    base,
+                    st.root,
+                    match_byte,
+                    super::range_asm::NextLiteral {
+                        pos: dict.pos as u32 + 1,
+                        mask: p.literal_mask,
+                        lc: p.lc,
+                    },
+                )
+            };
+            if at_limit {
+                return Err(Stop::Data);
+            }
+            st.state = state_after_literal(state);
+            dict.put(byte as u8);
+            debug_assert_eq!(coder, p.literal_coder(position_and_previous(dict)));
+            debug_assert_eq!(root, prob(probs, coder + 1));
+            st.coder = coder;
+            st.root = root;
+            return Ok(Sym::Out(0));
+        }
+        #[cfg(all(target_arch = "x86_64", not(feature = "portable"), not(miri)))]
         if !SAFE && state < 7 {
             debug_assert!(base + 0x300 <= PROBS_SIZE);
             debug_assert_eq!(st.root, prob(probs, base + 1));
@@ -661,11 +703,7 @@ fn symbol<const SAFE: bool, B: DictBuf>(
             // Matched literal: while the decoded bits equal the match byte's,
             // the probabilities come from the upper half of the coder. After
             // the first difference the rest is a plain literal tree (LZMA SDK).
-            #[cfg(all(
-                any(target_arch = "x86_64", target_arch = "aarch64"),
-                not(feature = "portable"),
-                not(miri)
-            ))]
+            #[cfg(all(target_arch = "x86_64", not(feature = "portable"), not(miri)))]
             if !SAFE {
                 debug_assert!(base + 0x300 <= PROBS_SIZE);
                 // SAFETY: the literal coder is inside `probs` (see `prob`), and

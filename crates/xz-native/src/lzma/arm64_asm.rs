@@ -13,6 +13,7 @@
 //! checks; probability indices stay inside their tree as in the Rust version.
 #![allow(unsafe_code)]
 
+use super::decoder::LITERAL;
 use core::arch::asm;
 
 /// Reads the next input byte if the range is below 2^24, then decodes a bit
@@ -180,26 +181,8 @@ pub(super) unsafe fn bittree8(
     probs: *mut u16,
 ) -> u32 {
     // SAFETY: the caller guarantees the input bytes and the tree.
-    unsafe { literal(range, code, input, pos, probs, *probs.add(1) as u32) }
-}
-
-/// Decodes a plain literal whose coder starts at `probs`, with the value of
-/// `probs[1]` in `root`.
-///
-/// # Safety
-///
-/// As for [`bittree8`].
-#[inline(always)]
-pub(super) unsafe fn literal(
-    range: &mut u32,
-    code: &mut u32,
-    input: &[u8],
-    pos: &mut usize,
-    probs: *mut u16,
-    root: u32,
-) -> u32 {
-    // SAFETY: the caller guarantees the input bytes and the tree.
     unsafe {
+        let root = *probs.add(1) as u32;
         tree!(
             range,
             code,
@@ -254,78 +237,157 @@ macro_rules! matched {
     };
 }
 
-/// Decodes a matched literal whose coder starts at `probs` (index 0).
-/// Returns the byte.
+/// Finds the coder of a literal after this one, and the first probability of
+/// its tree, when `{sym}` has the first 4 bits of this literal. They are enough,
+/// since lc is at most 4, so a next literal doesn't wait for the other bits. The
+/// rest of this literal doesn't change that probability, even in the same coder.
+macro_rules! next_coder {
+    () => {
+        concat!(
+            "add {next:w}, {next:w}, {sym:w}, lsl #4\n",
+            "and {next:w}, {next:w}, {mask:w}\n",
+            "lsl {next:w}, {next:w}, {lc:w}\n",
+            "add {next:w}, {next:w}, {next:w}, lsl #1\n",
+            "add {t1}, {probs}, {next}, lsl #1\n",
+            "ldrh {next_root:w}, [{t1}, #{root}]\n",
+        )
+    };
+}
+
+/// What selects the coder of the next literal besides the byte before it.
+pub(super) struct NextLiteral {
+    /// Its position.
+    pub(super) pos: u32,
+    /// As in `Params`.
+    pub(super) mask: u32,
+    pub(super) lc: u32,
+}
+
+/// Decodes a literal with the coder at `probs[coder]`, whose plain tree starts
+/// with the probability `root`. After a match, `match_byte` is the byte at the
+/// last distance. Returns the byte, and for a literal after it the index of its
+/// coder and the first probability there.
 ///
 /// # Safety
 ///
-/// `probs[..0x300]` must be in bounds, and the input must have enough bytes
-/// left (the fast path guarantees one symbol's worth).
+/// `probs` must have `PROBS_SIZE` values, with both coders in bounds, `next.lc`
+/// must be at most 4, and the input must have enough bytes left (the fast path
+/// guarantees one symbol's worth).
 #[inline(always)]
-pub(super) unsafe fn matched_literal(
+#[allow(clippy::too_many_arguments)]
+pub(super) unsafe fn literal_and_next(
     range: &mut u32,
     code: &mut u32,
     input: &[u8],
     pos: &mut usize,
     probs: *mut u16,
-    match_byte: u32,
-) -> u32 {
-    // SAFETY: the caller guarantees the input bytes and the coder.
+    coder: usize,
+    root: u32,
+    match_byte: Option<u32>,
+    next: NextLiteral,
+) -> (u32, usize, u32) {
+    // SAFETY: the caller guarantees the input bytes and the coders.
     unsafe {
+        let base = probs.add(coder);
         let mut in_pos = *pos;
         let mut sym: usize = 1;
-        let match_byte = (match_byte | 0x100) as usize;
-        // The upper halves of the coder: 0x100 for a match bit of 0, 0x200
-        // for 1.
-        let node = 0x101 + ((match_byte << 1) & 0x100);
-        asm!(
-            "ldrh {p:w}, [{base}, {node}, lsl #1]\n",
-            matched!("7", "2", "21f"),
-            matched!("6", "3", "22f"),
-            matched!("5", "4", "23f"),
-            matched!("4", "5", "24f"),
-            matched!("3", "6", "25f"),
-            matched!("2", "7", "26f"),
-            matched!("1", "8", "27f"),
-            decode!("[{base}, {node}, lsl #1]"),
-            "adc {sym:w}, {sym:w}, {sym:w}\n",
-            "b 28f\n",
-            "21:\n",
-            middle!(),
-            "22:\n",
-            middle!(),
-            "23:\n",
-            middle!(),
-            "24:\n",
-            middle!(),
-            "25:\n",
-            middle!(),
-            "26:\n",
-            middle!(),
-            "27:\n",
-            last!(),
-            "28:\n",
-            range = inout(reg) *range,
-            code = inout(reg) *code,
-            bound = out(reg) _,
-            t0 = out(reg) _,
-            t1 = out(reg) _,
-            p = out(reg) _,
-            p0 = out(reg) _,
-            p1 = out(reg) _,
-            sym = inout(reg) sym,
-            match_byte = in(reg) match_byte,
-            node = inout(reg) node => _,
-            in_buf = in(reg) input.as_ptr(),
-            in_pos = inout(reg) in_pos,
-            base = in(reg) probs,
-            options(nostack),
-        );
+        // `next_coder` adds the byte with a 1 bit above it, which the 1 taken
+        // from the position makes up for.
+        let mut next_coder = (next.pos.wrapping_sub(1) << 8) as usize;
+        let next_root: u32;
+        if let Some(match_byte) = match_byte {
+            let match_byte = (match_byte | 0x100) as usize;
+            // The upper halves of the coder: 0x100 for a match bit of 0, 0x200
+            // for 1.
+            let node = 0x101 + ((match_byte << 1) & 0x100);
+            asm!(
+                "ldrh {p:w}, [{base}, {node}, lsl #1]\n",
+                matched!("7", "2", "21f"),
+                matched!("6", "3", "22f"),
+                matched!("5", "4", "23f"),
+                matched!("4", "5", "24f"),
+                next_coder!(),
+                matched!("3", "6", "25f"),
+                matched!("2", "7", "26f"),
+                matched!("1", "8", "27f"),
+                decode!("[{base}, {node}, lsl #1]"),
+                "adc {sym:w}, {sym:w}, {sym:w}\n",
+                "b 28f\n",
+                "21:\n",
+                middle!(),
+                "22:\n",
+                middle!(),
+                "23:\n",
+                middle!(),
+                "24:\n",
+                next_coder!(),
+                middle!(),
+                "25:\n",
+                middle!(),
+                "26:\n",
+                middle!(),
+                "27:\n",
+                last!(),
+                "28:\n",
+                range = inout(reg) *range,
+                code = inout(reg) *code,
+                bound = out(reg) _,
+                t0 = out(reg) _,
+                t1 = out(reg) _,
+                p = out(reg) _,
+                p0 = out(reg) _,
+                p1 = out(reg) _,
+                sym = inout(reg) sym,
+                match_byte = in(reg) match_byte,
+                node = inout(reg) node => _,
+                in_buf = in(reg) input.as_ptr(),
+                in_pos = inout(reg) in_pos,
+                base = in(reg) base,
+                probs = in(reg) probs,
+                next = inout(reg) next_coder,
+                next_root = out(reg) next_root,
+                mask = in(reg) next.mask,
+                lc = in(reg) next.lc,
+                root = const (LITERAL + 1) * 2,
+                options(nostack),
+            );
+        } else {
+            asm!(
+                middle!(),
+                middle!(),
+                middle!(),
+                middle!(),
+                next_coder!(),
+                middle!(),
+                middle!(),
+                middle!(),
+                last!(),
+                range = inout(reg) *range,
+                code = inout(reg) *code,
+                bound = out(reg) _,
+                t0 = out(reg) _,
+                t1 = out(reg) _,
+                p = inout(reg) root => _,
+                p0 = out(reg) _,
+                p1 = out(reg) _,
+                sym = inout(reg) sym,
+                in_buf = in(reg) input.as_ptr(),
+                in_pos = inout(reg) in_pos,
+                base = in(reg) base,
+                probs = in(reg) probs,
+                next = inout(reg) next_coder,
+                next_root = out(reg) next_root,
+                mask = in(reg) next.mask,
+                lc = in(reg) next.lc,
+                root = const (LITERAL + 1) * 2,
+                options(nostack),
+            );
+        }
         // A symbol reads at most 20 bytes and the fast path keeps FAST_MIN
         // available, so the end of the input is never passed.
         debug_assert!(in_pos <= input.len());
         *pos = in_pos;
-        sym as u32 - 0x100
+        (sym as u32 - 0x100, LITERAL + next_coder, next_root)
     }
 }
 
