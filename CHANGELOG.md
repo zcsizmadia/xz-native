@@ -15,6 +15,9 @@ Stability section. Before 1.0, a minor version could change the API.
   so that the threads finish at about the same time. On Linux x86-64 (EPYC
   7543), the Silesia files as one input in 4 MiB Blocks take 15% less time with
   8 threads, 33% with 16 and 30% with 32 (#258).
+- Decompression on arm64 is faster, with assembly for the decoder's bit trees
+  like on x86-64. On Linux (Neoverse N2), the Silesia files at `-6` take 13%
+  less time and 64 KiB pieces 16% (#257).
 
 ## [1.5.1+xz.5.8.5]
 

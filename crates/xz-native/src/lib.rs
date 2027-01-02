@@ -92,7 +92,7 @@
 //! - `std` (default): the `std::io` types, threads, and run-time CPU
 //!   feature detection. Without it the crate is `no_std` + `alloc`.
 //! - `portable`: disables all SIMD and assembly paths (CLMUL and ARMv8 CRC,
-//!   SHA extensions, the x86-64 range decoder) and checks the indexes of
+//!   SHA extensions, the x86-64 and arm64 range decoders) and checks the indexes of
 //!   the decoder's hot-path reads, so no `unsafe` code runs; for testing
 //!   the fallbacks (it changes speed, never results, and isn't covered
 //!   by SemVer).

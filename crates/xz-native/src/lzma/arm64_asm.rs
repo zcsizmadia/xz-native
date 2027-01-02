@@ -1,5 +1,6 @@
 //! AArch64 inline assembly for the range decoder's bit trees: the same blocks
-//! as in `x86_asm.rs`, with the same trees and results.
+//! as in `x86_asm.rs`, with the same trees and results. Literals also prepare the
+//! next one early (an idea from the rscodec crate; on x86-64 it gained nothing).
 //!
 //! Each step decodes one bit without a branch on it, and loads both possible
 //! next probabilities before the bit is known. The compiler does that for the

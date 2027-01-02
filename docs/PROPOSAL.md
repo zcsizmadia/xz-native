@@ -158,7 +158,8 @@ third_party/xz/     xz 5.8.5 source (reference only)
   (proposed in tukaani-project/xz#263; Lzma.Net has it).
 - **`unsafe`:** denied workspace-wide, except the SIMD modules (intrinsics,
   unaligned loads), the x86-64 range-decoder assembly ported from liblzma
-  (`lzma/x86_asm.rs`, `core::arch::asm!`, baseline x86-64 only), a few
+  (`lzma/x86_asm.rs`, `core::arch::asm!`, baseline x86-64 only) and the same
+  blocks for AArch64 (`lzma/arm64_asm.rs`), a few
   benchmarked hot-path reads and the prefetch hints of the binary tree
   match finder (`lzma/lz_encoder.rs`, +2-7% at presets 4-9 on x86-64, more on AArch64;
   the decoder uses them for far matches), and the

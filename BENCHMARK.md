@@ -23,9 +23,9 @@ releases and adding more platforms and the Silesia corpus.
 | **Linux, small** | AMD Ryzen 5 3500U (Zen+, 4 MB L3), one core pinned | Ubuntu 26.04 (glibc 2.43, THP `madvise`) | GCC (`liblzma-sys`); also Ubuntu's `xz` 5.8.3 |
 
 > **arm64 numbers come only from CI runners.** No dedicated arm64 machine
-> has been benchmarked: every arm64 result here is from the Benchmarks
-> workflow on GitHub-hosted runners, which are shared virtual machines with
-> short measurements. Treat them as trends, not as reference numbers like
+> has been benchmarked: every arm64 result here is from GitHub-hosted
+> runners, which are shared virtual machines, most of them from the Benchmarks
+> workflow with its short measurements. Treat them as trends, not as reference numbers like
 > those of the machines above; see [GitHub-hosted runners](#github-hosted-runners).
 
 The Rust code is built with the stable toolchain and the workspace `bench`
@@ -554,8 +554,23 @@ binary data against rscodec 0.4.1:
 | Windows x64 | 1.55-1.66x | 1.01-1.06x | 1.9-2.5x | 1.34-1.85x | 1.06-3.16x | 2.0x | 2.0x |
 | Windows arm64 | 1.32-1.37x | **0.85-0.92x** | 4.6-5.3x | 1.33-1.74x | 0.95-2.93x | 0.96-1.00x | 18-19x |
 
-On arm64, rscodec decompresses faster than xz-native, whose assembly decoder
-is for x86-64 only.
+These arm64 numbers are from before the arm64 assembly decoder ([#257]), which
+makes decompression there about 1.15x as fast. An A/B run on two hosted Linux
+arm64 runners (Neoverse N2), with all decoders alternated on one core: the
+Silesia files at `-6`, one-shot, medians of 15 rounds, time relative to xz-native
+at c29b2ed, without that assembly:
+
+| Input | Same code again | With the assembly | rscodec 0.4.1 | C liblzma 5.8.5, tuned |
+|---|---|---|---|---|
+| Whole files (geometric mean) | 1.000 | **0.865-0.869** | 0.867-0.869 | 1.281 |
+| Single files | 0.989-1.016 | 0.811-0.928 | 0.799-0.953 | 1.114-1.413 |
+| 64 KiB pieces | 1.000 | 0.841 | **0.793** | 1.195 |
+
+So with it, xz-native is level with rscodec on whole files, and 1.48x as fast as
+liblzma. On 64 KiB pieces rscodec takes 6% less time. Before [#257], it was
+ahead on whole files as well.
+
+[#257]: https://github.com/zcsizmadia/xz-native/issues/257
 
 Incompressible data decodes at 11.4-15.9 GiB/s on Linux and 4.0-5.9 GiB/s
 on Windows (fresh pages, see above).
