@@ -72,12 +72,12 @@ build scripts or the memory-safety risk. Sibling of the C# library
 
   **Where others are faster:**
 
-  - arm64: rscodec decompresses 9-20% faster (GitHub-hosted runners, so a
-    trend rather than a reference number). Against liblzma 5.8.5 there,
-    xz-native is faster at decompression (1.19-1.37x) and at most
-    compression, but not for binary data at `-6` and `-9` on Linux
-    (0.91-0.94x).
-  - Small files: rscodec is level with xz-native at 4 and 64 KiB.
+  - arm64 (measured on GitHub-hosted runners only): rscodec is level with
+    xz-native on whole files and takes 6% less time for 64 KiB pieces. Against
+    liblzma 5.8.5 there, xz-native is faster at decompression (1.48x on the
+    Silesia files) and at most compression, but not for binary data at `-6`
+    and `-9` on Linux (0.91-0.94x).
+  - Small files on x86-64: rscodec is level with xz-native at 4 and 64 KiB.
   - Compression at `-6` and `-9`: lzma-turbo takes 18% and 9% less time, with
     1.8% larger files at `-6`. It doesn't write the same bytes as liblzma.
   - Compression with many threads: with 32 threads, titanium-press compresses

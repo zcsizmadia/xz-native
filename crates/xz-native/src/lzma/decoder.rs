@@ -56,7 +56,7 @@ const ALIGN: usize = DIST_SPECIAL + FULL_DISTANCES - DIST_MODEL_END as usize;
 const LEN: usize = ALIGN + (1 << ALIGN_BITS);
 const LEN_SIZE: usize = 2 + 2 * POS_STATES_MAX * 8 + 256;
 const REP_LEN: usize = LEN + LEN_SIZE;
-const LITERAL: usize = REP_LEN + LEN_SIZE;
+pub(super) const LITERAL: usize = REP_LEN + LEN_SIZE;
 /// Probability array size for the largest supported lc + lp (4).
 const PROBS_SIZE: usize = LITERAL + (LITERAL_CODER_SIZE << 4);
 
@@ -290,7 +290,11 @@ fn bittree<const SAFE: bool, const BITS: u32>(
     undo: &mut Undo,
     base: usize,
 ) -> core::result::Result<u32, Stop> {
-    #[cfg(all(target_arch = "x86_64", not(feature = "portable"), not(miri)))]
+    #[cfg(all(
+        any(target_arch = "x86_64", target_arch = "aarch64"),
+        not(feature = "portable"),
+        not(miri)
+    ))]
     if !SAFE {
         debug_assert!(base + (1 << BITS) <= PROBS_SIZE);
         // SAFETY: the tree is inside `probs` (see `prob`), and the fast path
@@ -300,9 +304,9 @@ fn bittree<const SAFE: bool, const BITS: u32>(
             let p = probs.as_mut_ptr().add(base);
             let (r, c, i, pos) = (&mut rc.range, &mut rc.code, inp.buf, &mut inp.pos);
             return Ok(match BITS {
-                3 => super::x86_asm::bittree3(r, c, i, pos, p),
-                6 => super::x86_asm::bittree6(r, c, i, pos, p),
-                8 => super::x86_asm::bittree8(r, c, i, pos, p),
+                3 => super::range_asm::bittree3(r, c, i, pos, p),
+                6 => super::range_asm::bittree6(r, c, i, pos, p),
+                8 => super::range_asm::bittree8(r, c, i, pos, p),
                 _ => unreachable!(),
             });
         }
@@ -402,14 +406,18 @@ fn align_bits<const SAFE: bool>(
     probs: &mut Probs,
     undo: &mut Undo,
 ) -> core::result::Result<u32, Stop> {
-    #[cfg(all(target_arch = "x86_64", not(feature = "portable"), not(miri)))]
+    #[cfg(all(
+        any(target_arch = "x86_64", target_arch = "aarch64"),
+        not(feature = "portable"),
+        not(miri)
+    ))]
     if !SAFE {
         const { assert!(ALIGN + (1 << ALIGN_BITS) <= PROBS_SIZE) };
         // SAFETY: the tree is inside `probs` (see `prob`), and the fast path
         // has at least FAST_MIN input bytes left.
         #[allow(unsafe_code)]
         return Ok(unsafe {
-            super::x86_asm::bittree_rev4(
+            super::range_asm::bittree_rev4(
                 &mut rc.range,
                 &mut rc.code,
                 inp.buf,
@@ -525,6 +533,17 @@ fn prefetch_source<B: DictBuf>(dict: &Dict<B>, distance: u32, len: u32) {
     let _ = (dict, distance, len);
 }
 
+#[inline(always)]
+fn state_after_literal(state: usize) -> usize {
+    if state < 4 {
+        0
+    } else if state < 10 {
+        state - 3
+    } else {
+        state - 6
+    }
+}
+
 /// Writes a decoded literal and updates the state.
 #[inline(always)]
 fn finish_literal<const SAFE: bool, B: DictBuf>(
@@ -538,14 +557,7 @@ fn finish_literal<const SAFE: bool, B: DictBuf>(
     if at_limit {
         return Err(Stop::Data);
     }
-    let state = st.state;
-    st.state = if state < 4 {
-        0
-    } else if state < 10 {
-        state - 3
-    } else {
-        state - 6
-    };
+    st.state = state_after_literal(st.state);
     dict.put(byte as u8);
     if !SAFE {
         st.coder = p.literal_coder(((dict.pos as u32) << 8) + byte);
@@ -606,6 +618,48 @@ fn symbol<const SAFE: bool, B: DictBuf>(
             debug_assert_eq!(st.coder, p.literal_coder(position_and_previous(dict)));
             st.coder
         };
+        #[cfg(all(target_arch = "aarch64", not(feature = "portable"), not(miri)))]
+        if !SAFE {
+            debug_assert!(base + 0x300 <= PROBS_SIZE);
+            debug_assert_eq!(st.root, prob(probs, base + 1));
+            let match_byte = if state < 7 {
+                None
+            } else {
+                Some(dict.get(st.reps[0]) as u32)
+            };
+            // SAFETY: the literal coder is inside `probs` (see `prob`), and so
+            // is the next one, which `mask` and `lc` select as in
+            // `Params::literal_coder`. The fast path has at least FAST_MIN input
+            // bytes left. `reset` asserts lc <= 4.
+            #[allow(unsafe_code)]
+            let (byte, coder, root) = unsafe {
+                super::range_asm::literal_and_next(
+                    &mut rc.range,
+                    &mut rc.code,
+                    inp.buf,
+                    &mut inp.pos,
+                    probs.as_mut_ptr(),
+                    base,
+                    st.root,
+                    match_byte,
+                    super::range_asm::NextLiteral {
+                        pos: dict.pos as u32 + 1,
+                        mask: p.literal_mask,
+                        lc: p.lc,
+                    },
+                )
+            };
+            if at_limit {
+                return Err(Stop::Data);
+            }
+            st.state = state_after_literal(state);
+            dict.put(byte as u8);
+            debug_assert_eq!(coder, p.literal_coder(position_and_previous(dict)));
+            debug_assert_eq!(root, prob(probs, coder + 1));
+            st.coder = coder;
+            st.root = root;
+            return Ok(Sym::Out(0));
+        }
         #[cfg(all(target_arch = "x86_64", not(feature = "portable"), not(miri)))]
         if !SAFE && state < 7 {
             debug_assert!(base + 0x300 <= PROBS_SIZE);
@@ -615,7 +669,7 @@ fn symbol<const SAFE: bool, B: DictBuf>(
             #[allow(unsafe_code)]
             let byte = unsafe {
                 let p = probs.as_mut_ptr().add(base);
-                super::x86_asm::literal(
+                super::range_asm::literal(
                     &mut rc.range,
                     &mut rc.code,
                     inp.buf,
@@ -639,7 +693,7 @@ fn symbol<const SAFE: bool, B: DictBuf>(
                 // the fast path has at least FAST_MIN input bytes left.
                 #[allow(unsafe_code)]
                 let byte = unsafe {
-                    super::x86_asm::matched_literal(
+                    super::range_asm::matched_literal(
                         &mut rc.range,
                         &mut rc.code,
                         inp.buf,
@@ -1307,5 +1361,108 @@ mod tests {
             assert_eq!(in_a.pos, in_b.pos);
             assert!(probs_a[..] == probs_b[..]);
         }
+    }
+
+    /// The fast and the checked path decode any symbol alike, from any coder
+    /// state and probabilities and with all literal and position parameters:
+    /// same output, state, coder state, input position and probabilities. Debug
+    /// assertions check the next literal coder that the fast path prepares.
+    #[test]
+    fn symbols_fast_match_checked() {
+        let mut x = 0xD1B5_4A32_D192_ED03u64;
+        let mut next = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        let steps = if cfg!(miri) { 20 } else { 6_000 };
+        let mut kinds = [0u32; 3];
+        for _ in 0..steps {
+            let (lc, lp) =
+                [(0, 0), (3, 0), (4, 0), (0, 4), (2, 2), (1, 3), (0, 2)][(next() % 7) as usize];
+            let pb = (next() % 5) as u32;
+            let p = Params {
+                lc,
+                literal_mask: (0x100 << lp) - (0x100 >> lc),
+                pos_mask: (1 << pb) - 1,
+            };
+            let mut probs = alloc::boxed::Box::new([0u16; PROBS_SIZE]);
+            for q in probs.chunks_mut(4) {
+                let r = next();
+                for (k, q) in q.iter_mut().enumerate() {
+                    *q = 31 + ((r >> (16 * k)) % (BIT_MODEL_TOTAL as u64 - 61)) as u16;
+                }
+            }
+            let buf: alloc::vec::Vec<u8> = (0..FAST_MIN + 8).map(|_| next() as u8).collect();
+            let range = (next() as u32).max(1 << 20);
+            let rc = Rc {
+                range,
+                code: (next() as u32) % range,
+            };
+            let mut dict = Dict::new_flat(alloc::vec::Vec::new(), 0, u32::MAX);
+            let filled = 40 + (next() % 600) as usize;
+            dict.limit = filled + 300;
+            dict.init_to_limit();
+            for _ in 0..filled {
+                dict.put(next() as u8);
+            }
+            let mut rep = || (next() % filled as u64) as u32;
+            let reps = [rep(), rep(), rep(), rep()];
+            let coder = p.literal_coder(position_and_previous(&dict));
+            let st = Locals {
+                state: (next() % 12) as usize,
+                reps,
+                coder,
+                root: prob(&probs, coder + 1),
+            };
+            let (mut rc_a, mut rc_b, mut st_a, mut st_b) = (rc, rc, st, st);
+            let (mut probs_a, mut probs_b) = (probs.clone(), probs);
+            let mut in_a = Input::<false> { buf: &buf, pos: 0 };
+            let mut in_b = Input::<true> { buf: &buf, pos: 0 };
+            let mut old = dict.buf.clone();
+            let pos = dict.pos;
+            let a = symbol::<false, _>(
+                &mut rc_a,
+                &mut in_a,
+                &mut probs_a,
+                &mut Undo::new(),
+                &mut st_a,
+                &mut dict,
+                p,
+                true,
+                false,
+            );
+            let (end, out) = (dict.pos, dict.buf.clone());
+            core::mem::swap(&mut dict.buf, &mut old);
+            dict.pos = pos;
+            let b = symbol::<true, _>(
+                &mut rc_b,
+                &mut in_b,
+                &mut probs_b,
+                &mut Undo::new(),
+                &mut st_b,
+                &mut dict,
+                p,
+                true,
+                false,
+            );
+            match (a, b) {
+                (Ok(Sym::Out(a)), Ok(Sym::Out(b))) => {
+                    assert_eq!(a, b);
+                    kinds[usize::from(end - pos > 1)] += 1;
+                }
+                // A distance before the start of the data.
+                (Err(Stop::Data), Err(Stop::Data)) => kinds[2] += 1,
+                _ => panic!("different results"),
+            }
+            assert_eq!(end, dict.pos);
+            assert!(out[..end] == dict.buf[..end]);
+            assert_eq!((st_a.state, st_a.reps), (st_b.state, st_b.reps));
+            assert_eq!((rc_a.range, rc_a.code), (rc_b.range, rc_b.code));
+            assert_eq!(in_a.pos, in_b.pos);
+            assert!(probs_a[..] == probs_b[..]);
+        }
+        assert!(cfg!(miri) || kinds.iter().all(|&n| n > 100), "{kinds:?}");
     }
 }
