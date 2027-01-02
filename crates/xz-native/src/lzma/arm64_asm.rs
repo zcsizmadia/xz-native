@@ -1,0 +1,410 @@
+//! AArch64 inline assembly for the range decoder's bit trees: the same blocks
+//! as in `x86_asm.rs`, with the same trees and results.
+//!
+//! Each step decodes one bit without a branch on it, and loads both possible
+//! next probabilities before the bit is known. The compiler does that for the
+//! Rust version too, but it computes the new code as `code - (bit ? bound : 0)`,
+//! which makes every bit wait one instruction longer than subtracting first and
+//! selecting afterwards. Only baseline AArch64 instructions are used, so no CPU
+//! feature detection is needed.
+//!
+//! Used only by the fast decoding path, where at least `FAST_MIN` input bytes
+//! remain (more than one symbol can read), so the input reads need no bounds
+//! checks; probability indices stay inside their tree as in the Rust version.
+#![allow(unsafe_code)]
+
+use core::arch::asm;
+
+/// Reads the next input byte if the range is below 2^24, then decodes a bit
+/// with the probability in `{p}`: updates the range and the code, and stores the
+/// new probability at `$slot`. The carry flag is the bit.
+macro_rules! decode {
+    ($slot:expr) => {
+        concat!(
+            "lsr {t0:w}, {range:w}, #24\n",
+            "cbnz {t0:w}, 2f\n",
+            "ldrb {t0:w}, [{in_buf}, {in_pos}]\n",
+            "lsl {range:w}, {range:w}, #8\n",
+            "add {in_pos}, {in_pos}, #1\n",
+            "orr {code:w}, {t0:w}, {code:w}, lsl #8\n",
+            "2:\n",
+            "lsr {bound:w}, {range:w}, #11\n",
+            "mul {bound:w}, {bound:w}, {p:w}\n",
+            "sub {range:w}, {range:w}, {bound:w}\n",
+            "subs {t0:w}, {code:w}, {bound:w}\n",
+            "csel {range:w}, {range:w}, {bound:w}, hs\n",
+            "csel {code:w}, {t0:w}, {code:w}, hs\n",
+            // p - (p >> 5) for a 1, and for a 0 p + ((2048 - p) >> 5), which
+            // is p - ((p - 2017) >> 5) with a signed shift.
+            "sub {t0:w}, {p:w}, #2017\n",
+            "csel {t0:w}, {p:w}, {t0:w}, hs\n",
+            "sub {t0:w}, {p:w}, {t0:w}, asr #5\n",
+            "strh {t0:w}, ",
+            $slot,
+            "\n",
+        )
+    };
+}
+
+/// A step of a bit tree whose node `{sym}` has its probability in `{p}`. Leaves
+/// the next node and its probability there.
+macro_rules! middle {
+    () => {
+        concat!(
+            "add {t1}, {base}, {sym}, lsl #2\n",
+            "ldrh {p0:w}, [{t1}]\n",
+            "ldrh {p1:w}, [{t1}, #2]\n",
+            decode!("[{base}, {sym}, lsl #1]"),
+            "adc {sym:w}, {sym:w}, {sym:w}\n",
+            "csel {p:w}, {p1:w}, {p0:w}, hs\n",
+        )
+    };
+}
+
+/// The last step of a bit tree, which has no children to load.
+macro_rules! last {
+    () => {
+        concat!(
+            decode!("[{base}, {sym}, lsl #1]"),
+            "adc {sym:w}, {sym:w}, {sym:w}\n",
+        )
+    };
+}
+
+/// Decodes a bit tree whose root is `probs[1]`, with the value of `probs[1]` in
+/// `root`. Returns the symbol with the leading 1 bit.
+macro_rules! tree {
+    ($range:ident, $code:ident, $input:ident, $pos:ident, $probs:ident, $root:expr, $($step:expr),+) => {{
+        let mut in_pos = *$pos;
+        let mut sym: usize = 1;
+        asm!(
+            $($step),+,
+            range = inout(reg) *$range,
+            code = inout(reg) *$code,
+            bound = out(reg) _,
+            t0 = out(reg) _,
+            t1 = out(reg) _,
+            p = inout(reg) $root => _,
+            p0 = out(reg) _,
+            p1 = out(reg) _,
+            sym = inout(reg) sym,
+            in_buf = in(reg) $input.as_ptr(),
+            in_pos = inout(reg) in_pos,
+            base = in(reg) $probs,
+            options(nostack),
+        );
+        // A symbol reads at most 20 bytes and the fast path keeps FAST_MIN
+        // available, so the end of the input is never passed.
+        debug_assert!(in_pos <= $input.len());
+        *$pos = in_pos;
+        sym as u32
+    }};
+}
+
+/// Decodes a 3-bit tree whose root is `probs[1]`.
+///
+/// # Safety
+///
+/// `probs[..8]` must be in bounds, and the input must have at least as many
+/// bytes left as the decoding can read (the fast path guarantees one symbol's
+/// worth).
+#[inline(always)]
+pub(super) unsafe fn bittree3(
+    range: &mut u32,
+    code: &mut u32,
+    input: &[u8],
+    pos: &mut usize,
+    probs: *mut u16,
+) -> u32 {
+    // SAFETY: the caller guarantees the input bytes and the tree.
+    unsafe {
+        let root = *probs.add(1) as u32;
+        tree!(
+            range,
+            code,
+            input,
+            pos,
+            probs,
+            root,
+            middle!(),
+            middle!(),
+            last!()
+        ) - 8
+    }
+}
+
+/// Decodes a 6-bit tree whose root is `probs[1]`.
+///
+/// # Safety
+///
+/// As for [`bittree3`], with `probs[..64]`.
+#[inline(always)]
+pub(super) unsafe fn bittree6(
+    range: &mut u32,
+    code: &mut u32,
+    input: &[u8],
+    pos: &mut usize,
+    probs: *mut u16,
+) -> u32 {
+    // SAFETY: the caller guarantees the input bytes and the tree.
+    unsafe {
+        let root = *probs.add(1) as u32;
+        tree!(
+            range,
+            code,
+            input,
+            pos,
+            probs,
+            root,
+            middle!(),
+            middle!(),
+            middle!(),
+            middle!(),
+            middle!(),
+            last!()
+        ) - 64
+    }
+}
+
+/// Decodes an 8-bit tree whose root is `probs[1]`.
+///
+/// # Safety
+///
+/// As for [`bittree3`], with `probs[..256]`.
+#[inline(always)]
+pub(super) unsafe fn bittree8(
+    range: &mut u32,
+    code: &mut u32,
+    input: &[u8],
+    pos: &mut usize,
+    probs: *mut u16,
+) -> u32 {
+    // SAFETY: the caller guarantees the input bytes and the tree.
+    unsafe { literal(range, code, input, pos, probs, *probs.add(1) as u32) }
+}
+
+/// Decodes a plain literal whose coder starts at `probs`, with the value of
+/// `probs[1]` in `root`.
+///
+/// # Safety
+///
+/// As for [`bittree8`].
+#[inline(always)]
+pub(super) unsafe fn literal(
+    range: &mut u32,
+    code: &mut u32,
+    input: &[u8],
+    pos: &mut usize,
+    probs: *mut u16,
+    root: u32,
+) -> u32 {
+    // SAFETY: the caller guarantees the input bytes and the tree.
+    unsafe {
+        tree!(
+            range,
+            code,
+            input,
+            pos,
+            probs,
+            root,
+            middle!(),
+            middle!(),
+            middle!(),
+            middle!(),
+            middle!(),
+            middle!(),
+            middle!(),
+            last!()
+        ) - 0x100
+    }
+}
+
+/// One bit of a matched literal while all bits before it equal those of the
+/// match byte. `{node}` is the index of its probability, in `{p}`.
+///
+/// If this bit is equal too, the next node depends only on the match byte, so
+/// its probability loads without waiting for this bit. The first bit that
+/// differs leaves for the plain literal tree at `$tree`. That branch is
+/// mispredicted about once per matched literal, which costs less than waiting
+/// for a load at every bit.
+///
+/// `$have` is the shift of `match_byte` (with bit 8 set) that gives the symbol
+/// after this bit, `$next` the one that moves the bit after it to bit 8.
+macro_rules! matched {
+    ($have:literal, $next:literal, $tree:literal) => {
+        concat!(
+            decode!("[{base}, {node}, lsl #1]"),
+            "adc {sym:w}, {sym:w}, {sym:w}\n",
+            "lsr {t1:w}, {match_byte:w}, #",
+            $have,
+            "\n",
+            "ldrh {p:w}, [{base}, {sym}, lsl #1]\n",
+            "lsl {node:w}, {match_byte:w}, #",
+            $next,
+            "\n",
+            "cmp {sym:w}, {t1:w}\n",
+            "b.ne ",
+            $tree,
+            "\n",
+            "and {node:w}, {node:w}, #0x100\n",
+            "add {t1:w}, {t1:w}, #0x100\n",
+            "add {node:w}, {node:w}, {t1:w}\n",
+            "ldrh {p:w}, [{base}, {node}, lsl #1]\n",
+        )
+    };
+}
+
+/// Decodes a matched literal whose coder starts at `probs` (index 0).
+/// Returns the byte.
+///
+/// # Safety
+///
+/// `probs[..0x300]` must be in bounds, and the input must have enough bytes
+/// left (the fast path guarantees one symbol's worth).
+#[inline(always)]
+pub(super) unsafe fn matched_literal(
+    range: &mut u32,
+    code: &mut u32,
+    input: &[u8],
+    pos: &mut usize,
+    probs: *mut u16,
+    match_byte: u32,
+) -> u32 {
+    // SAFETY: the caller guarantees the input bytes and the coder.
+    unsafe {
+        let mut in_pos = *pos;
+        let mut sym: usize = 1;
+        let match_byte = (match_byte | 0x100) as usize;
+        // The upper halves of the coder: 0x100 for a match bit of 0, 0x200
+        // for 1.
+        let node = 0x101 + ((match_byte << 1) & 0x100);
+        asm!(
+            "ldrh {p:w}, [{base}, {node}, lsl #1]\n",
+            matched!("7", "2", "21f"),
+            matched!("6", "3", "22f"),
+            matched!("5", "4", "23f"),
+            matched!("4", "5", "24f"),
+            matched!("3", "6", "25f"),
+            matched!("2", "7", "26f"),
+            matched!("1", "8", "27f"),
+            decode!("[{base}, {node}, lsl #1]"),
+            "adc {sym:w}, {sym:w}, {sym:w}\n",
+            "b 28f\n",
+            "21:\n",
+            middle!(),
+            "22:\n",
+            middle!(),
+            "23:\n",
+            middle!(),
+            "24:\n",
+            middle!(),
+            "25:\n",
+            middle!(),
+            "26:\n",
+            middle!(),
+            "27:\n",
+            last!(),
+            "28:\n",
+            range = inout(reg) *range,
+            code = inout(reg) *code,
+            bound = out(reg) _,
+            t0 = out(reg) _,
+            t1 = out(reg) _,
+            p = out(reg) _,
+            p0 = out(reg) _,
+            p1 = out(reg) _,
+            sym = inout(reg) sym,
+            match_byte = in(reg) match_byte,
+            node = inout(reg) node => _,
+            in_buf = in(reg) input.as_ptr(),
+            in_pos = inout(reg) in_pos,
+            base = in(reg) probs,
+            options(nostack),
+        );
+        // A symbol reads at most 20 bytes and the fast path keeps FAST_MIN
+        // available, so the end of the input is never passed.
+        debug_assert!(in_pos <= input.len());
+        *pos = in_pos;
+        sym as u32 - 0x100
+    }
+}
+
+/// One step of the 4-bit reverse bit tree. The node of step `k` is `2^k + sym`,
+/// where `sym` holds the bits decoded so far. `$add` is `2^k`; `$cur` is the
+/// byte offset of node `2^k` and `$next0`/`$next1` those of the next step's
+/// nodes for a 0 and a 1 bit.
+macro_rules! rev {
+    ($add:literal, $cur:literal, $next0:literal, $next1:literal) => {
+        concat!(
+            "add {t1}, {base}, {sym}, lsl #1\n",
+            "ldrh {p0:w}, [{t1}, #",
+            $next0,
+            "]\n",
+            "ldrh {p1:w}, [{t1}, #",
+            $next1,
+            "]\n",
+            rev!($add, $cur),
+            "csel {p:w}, {p1:w}, {p0:w}, hs\n",
+        )
+    };
+    (last, $add:literal, $cur:literal) => {
+        concat!("add {t1}, {base}, {sym}, lsl #1\n", rev!($add, $cur))
+    };
+    ($add:literal, $cur:literal) => {
+        concat!(
+            decode!(concat!("[{t1}, #", $cur, "]")),
+            "add {t0:w}, {sym:w}, #",
+            $add,
+            "\n",
+            "csel {sym:w}, {t0:w}, {sym:w}, hs\n",
+        )
+    };
+}
+
+/// Decodes the 4-bit reverse bit tree whose root is `probs[1]` (the align bits
+/// of a distance), node `2^k + sym` at step `k` (liblzma's `rc_bittree_rev4`).
+/// Returns the 4 bits, the first decoded lowest.
+///
+/// # Safety
+///
+/// `probs[..16]` must be in bounds, and the input must have enough bytes left
+/// (the fast path guarantees one symbol's worth).
+#[inline(always)]
+pub(super) unsafe fn bittree_rev4(
+    range: &mut u32,
+    code: &mut u32,
+    input: &[u8],
+    pos: &mut usize,
+    probs: *mut u16,
+) -> u32 {
+    // SAFETY: the caller guarantees the input bytes and the tree.
+    unsafe {
+        let mut in_pos = *pos;
+        let mut sym: usize = 0;
+        asm!(
+            "ldrh {p:w}, [{base}, #2]\n",
+            rev!("1", "2", "4", "6"),
+            rev!("2", "4", "8", "12"),
+            rev!("4", "8", "16", "24"),
+            rev!(last, "8", "16"),
+            range = inout(reg) *range,
+            code = inout(reg) *code,
+            bound = out(reg) _,
+            t0 = out(reg) _,
+            t1 = out(reg) _,
+            p = out(reg) _,
+            p0 = out(reg) _,
+            p1 = out(reg) _,
+            sym = inout(reg) sym,
+            in_buf = in(reg) input.as_ptr(),
+            in_pos = inout(reg) in_pos,
+            base = in(reg) probs,
+            options(nostack),
+        );
+        // A symbol reads at most 20 bytes and the fast path keeps FAST_MIN
+        // available, so the end of the input is never passed.
+        debug_assert!(in_pos <= input.len());
+        *pos = in_pos;
+        sym as u32
+    }
+}

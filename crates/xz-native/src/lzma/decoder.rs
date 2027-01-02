@@ -290,7 +290,11 @@ fn bittree<const SAFE: bool, const BITS: u32>(
     undo: &mut Undo,
     base: usize,
 ) -> core::result::Result<u32, Stop> {
-    #[cfg(all(target_arch = "x86_64", not(feature = "portable"), not(miri)))]
+    #[cfg(all(
+        any(target_arch = "x86_64", target_arch = "aarch64"),
+        not(feature = "portable"),
+        not(miri)
+    ))]
     if !SAFE {
         debug_assert!(base + (1 << BITS) <= PROBS_SIZE);
         // SAFETY: the tree is inside `probs` (see `prob`), and the fast path
@@ -300,9 +304,9 @@ fn bittree<const SAFE: bool, const BITS: u32>(
             let p = probs.as_mut_ptr().add(base);
             let (r, c, i, pos) = (&mut rc.range, &mut rc.code, inp.buf, &mut inp.pos);
             return Ok(match BITS {
-                3 => super::x86_asm::bittree3(r, c, i, pos, p),
-                6 => super::x86_asm::bittree6(r, c, i, pos, p),
-                8 => super::x86_asm::bittree8(r, c, i, pos, p),
+                3 => super::range_asm::bittree3(r, c, i, pos, p),
+                6 => super::range_asm::bittree6(r, c, i, pos, p),
+                8 => super::range_asm::bittree8(r, c, i, pos, p),
                 _ => unreachable!(),
             });
         }
@@ -402,14 +406,18 @@ fn align_bits<const SAFE: bool>(
     probs: &mut Probs,
     undo: &mut Undo,
 ) -> core::result::Result<u32, Stop> {
-    #[cfg(all(target_arch = "x86_64", not(feature = "portable"), not(miri)))]
+    #[cfg(all(
+        any(target_arch = "x86_64", target_arch = "aarch64"),
+        not(feature = "portable"),
+        not(miri)
+    ))]
     if !SAFE {
         const { assert!(ALIGN + (1 << ALIGN_BITS) <= PROBS_SIZE) };
         // SAFETY: the tree is inside `probs` (see `prob`), and the fast path
         // has at least FAST_MIN input bytes left.
         #[allow(unsafe_code)]
         return Ok(unsafe {
-            super::x86_asm::bittree_rev4(
+            super::range_asm::bittree_rev4(
                 &mut rc.range,
                 &mut rc.code,
                 inp.buf,
@@ -606,7 +614,11 @@ fn symbol<const SAFE: bool, B: DictBuf>(
             debug_assert_eq!(st.coder, p.literal_coder(position_and_previous(dict)));
             st.coder
         };
-        #[cfg(all(target_arch = "x86_64", not(feature = "portable"), not(miri)))]
+        #[cfg(all(
+            any(target_arch = "x86_64", target_arch = "aarch64"),
+            not(feature = "portable"),
+            not(miri)
+        ))]
         if !SAFE && state < 7 {
             debug_assert!(base + 0x300 <= PROBS_SIZE);
             debug_assert_eq!(st.root, prob(probs, base + 1));
@@ -615,7 +627,7 @@ fn symbol<const SAFE: bool, B: DictBuf>(
             #[allow(unsafe_code)]
             let byte = unsafe {
                 let p = probs.as_mut_ptr().add(base);
-                super::x86_asm::literal(
+                super::range_asm::literal(
                     &mut rc.range,
                     &mut rc.code,
                     inp.buf,
@@ -632,14 +644,18 @@ fn symbol<const SAFE: bool, B: DictBuf>(
             // Matched literal: while the decoded bits equal the match byte's,
             // the probabilities come from the upper half of the coder. After
             // the first difference the rest is a plain literal tree (LZMA SDK).
-            #[cfg(all(target_arch = "x86_64", not(feature = "portable"), not(miri)))]
+            #[cfg(all(
+                any(target_arch = "x86_64", target_arch = "aarch64"),
+                not(feature = "portable"),
+                not(miri)
+            ))]
             if !SAFE {
                 debug_assert!(base + 0x300 <= PROBS_SIZE);
                 // SAFETY: the literal coder is inside `probs` (see `prob`), and
                 // the fast path has at least FAST_MIN input bytes left.
                 #[allow(unsafe_code)]
                 let byte = unsafe {
-                    super::x86_asm::matched_literal(
+                    super::range_asm::matched_literal(
                         &mut rc.range,
                         &mut rc.code,
                         inp.buf,
