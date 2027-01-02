@@ -51,7 +51,7 @@ build scripts or the memory-safety risk. Sibling of the C# library
   | Decompression, single thread, Linux (one-shot) | 1.02-1.15x | 1.19-1.30x |
   | Decompression, single thread, Linux (streaming) | 1.00-1.12x | 1.17-1.28x |
   | Decompression, single thread, Windows (MSVC, no assembly; measured before 1.5.0) | 1.24-1.36x | 1.34-1.57x |
-  | Decompression, multithreaded, Linux (one-shot, 4-32 threads) | 1.13-1.84x | 1.22-2.17x |
+  | Decompression, multithreaded, Linux (one-shot, 4-32 threads) | 1.14-1.93x | 1.27-1.93x |
   | Decompression of incompressible data, Linux | 2.4x | 14x |
   | Compression, single thread, Linux, presets 0-1 | 1.33-1.55x | 1.40-1.71x |
   | Compression, single thread, Linux, presets 6-9e | 1.07-1.76x | 1.20-2.65x |
@@ -80,8 +80,8 @@ build scripts or the memory-safety risk. Sibling of the C# library
   - Small files: rscodec is level with xz-native at 4 and 64 KiB.
   - Compression at `-6` and `-9`: lzma-turbo takes 18% and 9% less time, with
     1.8% larger files at `-6`. It doesn't write the same bytes as liblzma.
-  - Many threads: with 32 threads, titanium-press decompresses 1.2x and
-    compresses at `-6` 2.3x as fast.
+  - Compression with many threads: with 32 threads, titanium-press compresses
+    at `-6` 2.3x as fast.
 - **Drop-in compatible.** Matches liblzma 5.8.5's behavior, including which
   corrupt files it rejects and with which error. It's checked against xz's own
   test files, the `xz` CLI and differential tests with C liblzma. The encoder

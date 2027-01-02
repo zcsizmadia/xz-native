@@ -496,6 +496,27 @@ fn scratch_for(scratch: &mut Vec<u8>, len: usize) -> Option<&mut [u8]> {
     Some(&mut scratch[..len])
 }
 
+/// A Block and the part of the output that it decodes into.
+#[cfg(feature = "std")]
+type Job<'b, 'o> = (&'b crate::seek::BlockEntry, std::sync::Mutex<&'o mut [u8]>);
+
+/// Divides `out` among `blocks`, in the order in which to decode them: the
+/// largest compressed size, so about the longest time, first. In file order, a
+/// long Block near the end kept one thread busy while the others had nothing
+/// left to do (#258).
+#[cfg(feature = "std")]
+fn jobs<'b, 'o>(blocks: &'b [crate::seek::BlockEntry], out: &'o mut [u8]) -> Vec<Job<'b, 'o>> {
+    let mut jobs = Vec::with_capacity(blocks.len());
+    let mut rest = out;
+    for b in blocks {
+        let (slot, r) = rest.split_at_mut(b.uncompressed_size as usize);
+        jobs.push((b, std::sync::Mutex::new(slot)));
+        rest = r;
+    }
+    jobs.sort_by_key(|(b, _)| core::cmp::Reverse(b.unpadded_size));
+    jobs
+}
+
 /// Decodes `blocks` in parallel into `out`, which has exactly their size.
 /// Returns whether everything decoded.
 ///
@@ -515,15 +536,8 @@ fn decode_parallel(
     out: &mut [u8],
 ) -> bool {
     use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::sync::Mutex;
 
-    let mut slots = Vec::with_capacity(blocks.len());
-    let mut rest = out;
-    for b in blocks {
-        let (slot, r) = rest.split_at_mut(b.uncompressed_size as usize);
-        slots.push(Mutex::new(slot));
-        rest = r;
-    }
+    let jobs = jobs(blocks, out);
     let next = AtomicUsize::new(0);
     let failed = AtomicBool::new(false);
     let spawned = std::thread::scope(|s| {
@@ -533,14 +547,15 @@ fn decode_parallel(
                 let mut scratch = Vec::new();
                 loop {
                     let i = next.fetch_add(1, Ordering::Relaxed);
-                    if i >= blocks.len() || failed.load(Ordering::Relaxed) {
+                    if i >= jobs.len() || failed.load(Ordering::Relaxed) {
                         break;
                     }
-                    let mut slot = slots[i].lock().unwrap();
+                    let (block, slot) = &jobs[i];
+                    let mut slot = slot.lock().unwrap();
                     let r = match scratch_for(&mut scratch, slot.len()) {
-                        Some(buf) => decode_entry(input, &blocks[i], opts, buf)
+                        Some(buf) => decode_entry(input, block, opts, buf)
                             .map(|()| slot.copy_from_slice(buf)),
-                        None => decode_entry(input, &blocks[i], opts, &mut slot),
+                        None => decode_entry(input, block, opts, &mut slot),
                     };
                     if r.is_err() {
                         failed.store(true, Ordering::Relaxed);
@@ -676,6 +691,33 @@ mod tests {
         let last = end as usize - 1;
         bad[last] = !bad[last];
         bad
+    }
+
+    /// The order changes only the speed (#258), so the other tests can't see it.
+    #[test]
+    fn jobs_start_with_the_largest_compressed_block() {
+        // Sizes in the output that don't follow the compressed ones.
+        let mut packed = Vec::new();
+        let (small, _) = sample(1);
+        for data in [
+            vec![7u8; 90_000],
+            small[..3_000].to_vec(),
+            vec![1; 10],
+            small,
+        ] {
+            packed.extend(crate::compress(&data, 0).unwrap());
+        }
+        let expected = crate::decompress(&packed).unwrap();
+        let opts = DecoderOptions::new().threads(4);
+        let (blocks, _) = parallel_plan(&packed, &opts).unwrap();
+        let mut out = vec![0; expected.len()];
+        let jobs = jobs(&blocks, &mut out);
+        assert!(jobs.is_sorted_by(|a, b| a.0.unpadded_size >= b.0.unpadded_size));
+        assert!(!blocks.is_sorted_by(|a, b| a.unpadded_size >= b.unpadded_size));
+        for (block, slot) in jobs {
+            decode_entry(&packed, block, &opts, slot.into_inner().unwrap()).unwrap();
+        }
+        assert!(out == expected);
     }
 
     /// Which Blocks go through the buffer changes only the speed (#253), so the
