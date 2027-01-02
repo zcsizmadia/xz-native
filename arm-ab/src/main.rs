@@ -16,11 +16,9 @@ fn c(s: &[u8], o: &mut [u8]) {
     assert_eq!(d.total_out() as usize, o.len());
 }
 fn main() {
-    let cs: [D; 7] = [
+    let cs: [D; 5] = [
         ("base", |s, o| assert_eq!(base::decompress_to_slice(s, o).unwrap(), o.len())),
         ("base2", |s, o| assert_eq!(base2::decompress_to_slice(s, o).unwrap(), o.len())),
-        ("c1", |s, o| assert_eq!(c1::decompress_to_slice(s, o).unwrap(), o.len())),
-        ("c2", |s, o| assert_eq!(c2::decompress_to_slice(s, o).unwrap(), o.len())),
         ("cand", |s, o| assert_eq!(cand::decompress_to_slice(s, o).unwrap(), o.len())),
         ("rscodec", rsc),
         ("liblzma", c),

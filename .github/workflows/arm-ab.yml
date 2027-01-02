@@ -10,13 +10,17 @@ concurrency:
   cancel-in-progress: true
 jobs:
   bench:
-    name: A/B run ${{ matrix.run }}
-    runs-on: ubuntu-26.04-arm
+    name: A/B ${{ matrix.os }} ${{ matrix.run }}
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        run: [1, 2, 3]
+        os: [ubuntu-26.04-arm, windows-11-arm]
+        run: [1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -27,18 +31,18 @@ jobs:
           toolchain: 1.101.0
       - name: Build
         run: |
-          lscpu | grep -E 'Model name|^CPU\(s\)|L[123]|BogoMIPS'
+          [ "$RUNNER_OS" = Linux ] && lscpu | grep -E 'Model name|^CPU\(s\)|L[123]|BogoMIPS' || true
           bash arm-ab/setup.sh
           cargo build --release --manifest-path arm-ab/Cargo.toml
       - name: Silesia corpus
         run: |
           curl -fsSL --retry 3 -o s.zip https://sun.aei.polsl.pl/~sdeor/corpus/silesia.zip
           echo "0626e25f45c0ffb5dc801f13b7c82a3b75743ba07e3a71835a41e3d9f63c77af  s.zip" | sha256sum -c
-          mkdir corpus && python3 -I -m zipfile -e s.zip corpus
+          PY=$(command -v python3 || command -v python); mkdir corpus && "$PY" -I -m zipfile -e s.zip corpus
       - name: Measure
         run: |
-          uptime
-          taskset -c 2 arm-ab/target/release/arm-ab 15 corpus/* | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$RUNNER_OS" = Linux ] && pin="taskset -c 2" || pin=
+          $pin arm-ab/target/release/arm-ab 15 corpus/* | tee -a "$GITHUB_STEP_SUMMARY"
   test:
     name: tests on arm64
     runs-on: ubuntu-26.04-arm
