@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-26.04-arm, windows-11-arm]
+        os: [windows-11-arm]
         run: [1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -33,7 +33,7 @@ jobs:
         run: |
           [ "$RUNNER_OS" = Linux ] && lscpu | grep -E 'Model name|^CPU\(s\)|L[123]|BogoMIPS' || true
           bash arm-ab/setup.sh
-          cargo build --release --manifest-path arm-ab/Cargo.toml
+          cargo --config 'env.CFLAGS_aarch64_pc_windows_msvc=""' build --release --manifest-path arm-ab/Cargo.toml
       - name: Silesia corpus
         run: |
           curl -fsSL --retry 3 -o s.zip https://sun.aei.polsl.pl/~sdeor/corpus/silesia.zip
