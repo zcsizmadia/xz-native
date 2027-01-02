@@ -9,6 +9,13 @@ Stability section. Before 1.0, a minor version could change the API.
 
 ## [Unreleased]
 
+### Changed
+
+- One-shot decompression with threads starts with the Blocks that take longest,
+  so that the threads finish at about the same time. On Linux x86-64 (EPYC
+  7543), the Silesia files as one input in 4 MiB Blocks take 15% less time with
+  8 threads, 33% with 16 and 30% with 32 (#258).
+
 ## [1.5.1+xz.5.8.5]
 
 Still compatible with xz/liblzma 5.8.5. Decompression is faster, and a
