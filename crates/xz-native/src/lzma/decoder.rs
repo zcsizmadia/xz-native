@@ -384,6 +384,23 @@ fn bittree_rev<const SAFE: bool>(
     base: usize,
     bits: u32,
 ) -> core::result::Result<u32, Stop> {
+    #[cfg(all(target_arch = "aarch64", not(feature = "portable"), not(miri)))]
+    if !SAFE {
+        debug_assert!(bits >= 1 && base + (1 << bits) <= PROBS_SIZE);
+        // SAFETY: the tree is inside `probs` (see `prob`), and the fast path
+        // has at least FAST_MIN input bytes left. `bits` is at least 1.
+        #[allow(unsafe_code)]
+        return Ok(unsafe {
+            super::range_asm::bittree_rev(
+                &mut rc.range,
+                &mut rc.code,
+                inp.buf,
+                &mut inp.pos,
+                probs.as_mut_ptr().add(base),
+                bits,
+            )
+        });
+    }
     let mut i = 1usize;
     let mut out = 0u32;
     for k in 0..bits {
